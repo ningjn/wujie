@@ -1,9 +1,9 @@
 import { awaitConsoleLogMessage } from "./utils";
-import { reactMainAppInfoMap, vueMainAppInfoMap, vueMainAppNameList, reactMainAppNameList } from "./common";
+import { appInfoMap, appNameList } from "./common";
 
 const generateTest = (
-  AppInfoMap: typeof reactMainAppInfoMap | typeof vueMainAppInfoMap,
-  AppNameList: typeof vueMainAppNameList | typeof reactMainAppNameList,
+  AppInfoMap: typeof appInfoMap,
+  AppNameList: typeof appNameList,
 ) => {
   AppNameList.slice(0, 1).forEach((appName) => {
     it("adoptedStyleSheets proxy test", async () => {
@@ -54,19 +54,6 @@ const generateTest = (
   });
 };
 
-describe("main react adoptedStyleSheets", () => {
-  beforeAll(async () => {
-    await page.evaluateOnNewDocument(() => {
-      localStorage.clear();
-      localStorage.setItem("preload", "false");
-      localStorage.setItem("degrade", "false");
-    });
-    await page.goto("http://localhost:7700/");
-  });
-
-  generateTest(reactMainAppInfoMap, reactMainAppNameList);
-});
-
 describe("main vue adoptedStyleSheets", () => {
   beforeAll(async () => {
     await page.evaluateOnNewDocument(() => {
@@ -77,5 +64,5 @@ describe("main vue adoptedStyleSheets", () => {
     await page.goto("http://localhost:8000/");
   });
 
-  generateTest(vueMainAppInfoMap, vueMainAppNameList);
+  generateTest(appInfoMap, appNameList);
 });
