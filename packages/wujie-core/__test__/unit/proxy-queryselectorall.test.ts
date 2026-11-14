@@ -82,7 +82,7 @@ describe("document 代理 / querySelectorAll 始终返回 NodeList", () => {
     expect(res.length).toBe(0);
   });
 
-  it("渲染根无匹配时，querySelectorAll 仍回退到 iframe 文档的查询结果", () => {
+  it("渲染根无匹配时，querySelectorAll 返回空 NodeList，不回退 iframe 文档（上游语义）", () => {
     const { iframe, proxyDocument, revoke } = createProxy();
     revokes.push(revoke);
     // 渲染根内没有 div，iframe 文档里放一个
@@ -90,9 +90,10 @@ describe("document 代理 / querySelectorAll 始终返回 NodeList", () => {
 
     const res = queryAll(proxyDocument, iframe, "div");
 
+    // 上游 #822/#843 撤回了全选择器兜底：非 script 选择器只查渲染根（空 NodeList 是 truthy，短路不回退），
+    // script 选择器由 queryIframeScripts 特判处理（见 query-scripts.test.ts）
     expect(res).not.toBeNull();
-    expect(res.length).toBe(1);
-    expect(res[0].id).toBe("in-iframe");
+    expect(res.length).toBe(0);
   });
 
   it("渲染根与 iframe 文档都命中时，渲染根优先", () => {
