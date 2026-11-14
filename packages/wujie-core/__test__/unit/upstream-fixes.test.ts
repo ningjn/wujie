@@ -111,8 +111,8 @@ describe("degrade event listener cache removal", () => {
       element.removeEventListener("click", () => undefined);
 
       expect(cache.get(element)).toEqual([
-        { type: "click", handler: first, options: undefined },
-        { type: "click", handler: second, options: undefined },
+        { type: "click", handler: first, options: undefined, capture: false },
+        { type: "click", handler: second, options: undefined, capture: false },
       ]);
     } finally {
       Node.prototype.addEventListener = originalAdd;
