@@ -34,6 +34,7 @@ import {
   WUJIE_TIPS_REPEAT_RENDER,
   WUJIE_TIPS_NO_SCRIPT,
   WUJIE_TIPS_HIJACKED_NOT_CHILD,
+  WUJIE_TIPS_CSS_DEDUPE_EMPTY,
   WUJIE_APP_ID,
 } from "./constant";
 import { ScriptObject, parseTagAttributes } from "./template";
@@ -308,27 +309,48 @@ export function deferStyleSheetByHref(opts: {
 }
 
 /**
- * 按绝对 href 查找已转换的样式。
- * 优先匹配动态占位和入口 HTML 写入的 data-wujie-css-href；
+ * 去重键用 URL 序列化后的绝对地址。
+ * 入口模板走 URL#toString，动态插入走 URL#href；两者在查询串空格等字符上可能不一致，比较前先归一。
+ */
+export function canonicalCssHref(href: string): string {
+  if (!href) return "";
+  try {
+    return new URL(href).href;
+  } catch {
+    return href;
+  }
+}
+
+/**
+ * 按绝对 href 查找所有已转换的样式。
+ * 匹配动态占位和入口 HTML 写入的 data-wujie-css-href；
  * 没有该属性时，兼容旧的注释形态：style 文本以 `/* href *\/` 开头。
+ * 不用属性选择器：href 里的引号会截断选择器，入口 HTML 又必须先做属性转义。
  *
  * 查找域既可以是 Document（降级模式的渲染 iframe 文档），
- * 也可以是 ShadowRoot（shadow-root 模式）——入口 HTML 内联的 style 落在渲染根上。
- *
- * 这里刻意不用拼接的 CSS 选择器：href 可能包含换行等非法选择器字符，
- * querySelector 会抛 SyntaxError，直接打断被劫持的 appendChild 调用栈。
+ * 也可以是 ShadowRoot（shadow-root 模式）——入口 HTML 内联的 style 落在渲染根上，
+ * 查找时先查渲染根、sandbox iframe 文档兜底（见 loadStyleSheet 调用点）。
  */
-export function findStyleByCssHref(doc: Document | ShadowRoot | null, href: string): HTMLStyleElement | null {
-  if (!href || !doc) return null;
+export function findStylesByCssHref(doc: Document | ShadowRoot | null, href: string): HTMLStyleElement[] {
+  if (!href || !doc) return [];
+  const target = canonicalCssHref(href);
   const styles = doc.querySelectorAll("style");
+  const matched: HTMLStyleElement[] = [];
   for (let i = 0; i < styles.length; i++) {
-    if (styles[i].getAttribute("data-wujie-css-href") === href) return styles[i] as HTMLStyleElement;
+    const style = styles[i] as HTMLStyleElement;
+    const marked = style.getAttribute("data-wujie-css-href");
+    if (marked && canonicalCssHref(marked) === target) matched.push(style);
+    else if (!marked && (style.textContent || "").indexOf(`/* ${href} */`) === 0) matched.push(style);
   }
-  for (let i = 0; i < styles.length; i++) {
-    const text = styles[i].textContent || "";
-    if (text.indexOf(`/* ${href} */`) === 0) return styles[i] as HTMLStyleElement;
-  }
-  return null;
+  return matched;
+}
+
+/**
+ * 样式是否有可复用的内容（忽略入口 HTML 写入的开头注释 `/* href *\/`）。
+ * 样式请求失败时 fetchAssets 也返回空串，空文件与请求失败无法区分，两者都视为不可复用。
+ */
+export function hasStyleSheetContent(style: HTMLStyleElement): boolean {
+  return (style.textContent || "").replace(/^\s*\/\*[\s\S]*?\*\//, "").trim() !== "";
 }
 
 /**
@@ -347,13 +369,33 @@ function getRenderRoot(insertTarget: Node, fallback: Document | null): Document 
 }
 
 /**
- * 命中去重后对原 link 补发 load，让等待 stylesheet 的消费方（如 Vite preload）继续执行。
+ * 命中去重后对原 link 补发事件。
  *
- * 必须异步派发：消费方是在 appendChild 返回之后才 addEventListener("load")，
+ * 必须异步派发：消费方是在 appendChild 返回之后才 addEventListener，
  * 而本函数由劫持的 appendChild 同步调用，在调用栈内同步派发时监听尚未注册，事件会被丢弃。
  */
-export function dispatchStyleSheetLoadAsync(linkElement: HTMLLinkElement): void {
-  setTimeout(() => manualInvokeElementEvent(linkElement, "load"), 0);
+export function dispatchStyleSheetLoadAsync(linkElement: HTMLLinkElement, event: "load" | "error" = "load"): void {
+  setTimeout(() => manualInvokeElementEvent(linkElement, event), 0);
+}
+
+type StyleSheetWaiter = {
+  linkElement: HTMLLinkElement;
+};
+
+/**
+ * 同一 href 还在拉取时，后来的 link 不能立刻收到 load。
+ * 登记到占位 style 上，等原来那次请求结束再派发同一个结果。
+ */
+function enqueueStyleSheetWaiter(styleElement: HTMLStyleElement, linkElement: HTMLLinkElement): void {
+  const waiters = ((styleElement as any)._wujieStyleWaiters || []) as StyleSheetWaiter[];
+  waiters.push({ linkElement });
+  (styleElement as any)._wujieStyleWaiters = waiters;
+}
+
+function flushStyleSheetWaiters(styleElement: HTMLStyleElement, event: "load" | "error"): void {
+  const waiters = ((styleElement as any)._wujieStyleWaiters || []) as StyleSheetWaiter[];
+  (styleElement as any)._wujieStyleWaiters = [];
+  waiters.forEach(({ linkElement }) => dispatchStyleSheetLoadAsync(linkElement, event));
 }
 
 let dynamicScriptExecStack = Promise.resolve();
@@ -411,22 +453,35 @@ function rewriteAppendOrInsertChild(opts: {
             if (!styleHref || exclude) return;
 
             // 入口 HTML 已转成 style，或先前动态插入已占位时，不再插第二份。
-            // 查找域必须是渲染根：入口 HTML 内联的 style 落在渲染根上
+            // 查找域优先渲染根：入口 HTML 内联的 style 落在渲染根上
             // （shadow-root 模式是 shadowRoot，降级模式是渲染 iframe 的 document），
-            // 而不是跑 JS 的 sandbox iframe 文档——两者从来不是同一棵树。
-            // 仍需对原 link 派发 load，避免 Vite preload 一直等待 stylesheet 的 load 事件；
-            // 派发时机见 dispatchStyleSheetLoadAsync。
+            // 而不是跑 JS 的 sandbox iframe 文档——两者不是同一棵树，只查后者时去重恒不命中；
+            // sandbox iframe 文档仍作兜底查找。
+            // 仍需对原 link 派发事件，避免 Vite preload 一直等待。
+            // pending 表示原来那次请求还没结束，此时不能派发 load，否则 preload 后面的 chunk 会提前执行。
+            // 已有样式都为空时不复用，按原流程重新请求，请求失败的情况可以借此恢复。
             const renderRoot = getRenderRoot(this, iframeDocument);
-            if (findStyleByCssHref(renderRoot, styleHref) || findStyleByCssHref(iframeDocument, styleHref)) {
+            const existingStyles = [
+              ...findStylesByCssHref(renderRoot, styleHref),
+              ...findStylesByCssHref(iframeDocument, styleHref),
+            ];
+            if (existingStyles.some(hasStyleSheetContent)) {
               dispatchStyleSheetLoadAsync(linkElement);
               return;
             }
+            const pendingStyle = existingStyles.find((style) => style.hasAttribute("data-wujie-css-pending"));
+            if (pendingStyle) {
+              enqueueStyleSheetWaiter(pendingStyle, linkElement);
+              return;
+            }
+            if (existingStyles.length) warn(WUJIE_TIPS_CSS_DEDUPE_EMPTY, styleHref);
 
             // 立即创建占位 <style> 元素，避免异步加载期间重复插入
             const rawAttrs = parseTagAttributes(linkElement.outerHTML);
             const placeholderElement = iframeDocument.createElement("style");
             setAttrsToElement(placeholderElement, rawAttrs);
             placeholderElement.setAttribute("data-wujie-css-href", styleHref);
+            placeholderElement.setAttribute("data-wujie-css-pending", "");
             rawDOMAppendOrInsertBefore.call(this, placeholderElement, refChild);
 
             getExternalStyleSheets(
@@ -438,7 +493,8 @@ function rewriteAppendOrInsertChild(opts: {
                 (content) => {
                   if (ignore && src) {
                     // 忽略的元素应该直接把对应元素插入，而不是用新的 link 标签进行替代插入，保证 element 的上下文正常
-                    // 移除占位元素，插入原始 link
+                    // 移除占位元素，插入原始 link。排队的 link 不再有占位可等，按这条路径的成功语义补发 load。
+                    flushStyleSheetWaiters(placeholderElement, "load");
                     placeholderElement.parentNode?.removeChild(placeholderElement);
                     rawDOMAppendOrInsertBefore.call(this, linkElement, refChild);
                   } else {
@@ -447,34 +503,20 @@ function rewriteAppendOrInsertChild(opts: {
                     const cssLoader = getCssLoader({ plugins, replace });
                     const cssContent = cssLoader(content, src, curUrl);
                     placeholderElement.innerHTML = cssContent;
-                    if (cssContent) {
-                      if (src) placeholderElement.setAttribute("data-wujie-css-href", src);
-                      styleSheetElements.push(placeholderElement);
-                      // 处理样式补丁
-                      handleStylesheetElementPatch(placeholderElement, sandbox);
-                    } else {
-                      /**
-                       * 去重标记的含义是「该地址的样式已经存在于渲染根内」。
-                       * fetchAssets 对 cssFlag 的失败路径（4xx/5xx 与网络异常）会 resolve 成 ""，
-                       * 因此这里拿到空内容说明 CSS 并没有真正加载成功；
-                       * 此时必须撤销标记并移除占位，否则这个空 style 会把该地址永久吞掉：
-                       * 后续插入既不会重新请求，也拿不到任何样式。
-                       * 注意不能改成「命中时要求内容非空」——pending 中的占位此刻内容同样为空，
-                       * 那样会连带破坏「并发插入同一地址只生成一份样式」的能力。
-                       */
-                      placeholderElement.removeAttribute("data-wujie-css-href");
-                      placeholderElement.parentNode?.removeChild(placeholderElement);
-                    }
+                    if (src) placeholderElement.setAttribute("data-wujie-css-href", src);
+                    placeholderElement.removeAttribute("data-wujie-css-pending");
+                    styleSheetElements.push(placeholderElement);
+                    // 处理样式补丁
+                    handleStylesheetElementPatch(placeholderElement, sandbox);
                     manualInvokeElementEvent(linkElement, "load");
+                    flushStyleSheetWaiters(placeholderElement, "load");
                   }
                   if (element === linkElement) element = null;
                 },
                 () => {
-                  // 请求异常（用户 loadError 回调抛错等可达）时同样不能保留去重标记，
-                  // 否则空占位会把这个地址永久吞掉
-                  placeholderElement.removeAttribute("data-wujie-css-href");
-                  placeholderElement.parentNode?.removeChild(placeholderElement);
+                  placeholderElement.removeAttribute("data-wujie-css-pending");
                   manualInvokeElementEvent(linkElement, "error");
+                  flushStyleSheetWaiters(placeholderElement, "error");
                   if (element === linkElement) element = null;
                 }
               )

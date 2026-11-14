@@ -14,7 +14,7 @@
 
 export {};
 
-const { patchRenderEffect, findStyleByCssHref } = require("../../src/effect");
+const { patchRenderEffect, findStylesByCssHref } = require("../../src/effect");
 const { addSandboxCacheWithWujie, deleteWujieById } = require("../../src/common");
 const { processCssLoader, clearAssetsCache } = require("../../src/entry");
 const { genLinkReplaceSymbol } = require("../../src/template");
@@ -149,8 +149,8 @@ describe("CSS 按 href 去重 / 查找域必须是渲染根", () => {
     // 文档内存在另一个同样含非法字符的 href，但与待查询的 badHref 不同
     doc.head.innerHTML = `<style data-wujie-css-href="http://child.example.com/assets/other\n.css"></style>`;
 
-    expect(() => findStyleByCssHref(doc, badHref)).not.toThrow();
-    expect(findStyleByCssHref(doc, badHref)).toBeNull();
+    expect(() => findStylesByCssHref(doc, badHref)).not.toThrow();
+    expect(findStylesByCssHref(doc, badHref)).toHaveLength(0);
   });
 
   it("渲染根内已有 X 时插入 Y，应为 Y 生成独立的 style", async () => {
@@ -215,28 +215,42 @@ describe("CSS 按 href 去重 / 加载失败不得阻断后续重试", () => {
   });
 });
 
-describe("CSS 按 href 去重 / 失败时不得残留空占位", () => {
-  it("内容为空时应移除占位，渲染根内不残留 style", async () => {
+describe("CSS 按 href 去重 / 失败留下的空占位不阻断重试（上游语义）", () => {
+  it("内容为空时占位保留但清 pending，后续插入重新请求", async () => {
     const href = "http://child.example.com/assets/empty-content.css";
     const id = "css-dedupe-empty-placeholder";
 
-    const fetchImpl = () => Promise.resolve({ status: 404, text: () => Promise.resolve("") });
+    let fetchCount = 0;
+    const fetchImpl = () => {
+      fetchCount += 1;
+      return Promise.resolve({ status: 404, text: () => Promise.resolve("") });
+    };
     jest.spyOn(console, "error").mockImplementation(() => undefined);
 
     const { shadowRoot } = createShadowRender(href, id, fetchImpl, false);
 
-    const link = document.createElement("link");
-    link.setAttribute("rel", "stylesheet");
-    link.setAttribute("href", href);
-    shadowRoot.head.appendChild(link);
-    await flush();
+    const insertLink = () => {
+      const link = document.createElement("link");
+      link.setAttribute("rel", "stylesheet");
+      link.setAttribute("href", href);
+      shadowRoot.head.appendChild(link);
+    };
 
-    // 空占位不应残留：既没有标记，也不该在渲染根里堆叠
-    expect(shadowRoot.querySelectorAll("style").length).toBe(0);
-    expect(shadowRoot.querySelectorAll("style[data-wujie-css-href]").length).toBe(0);
+    insertLink();
+    await flush();
+    expect(fetchCount).toBe(1);
+    // 上游语义：失败时空占位保留在渲染根（标记在、pending 已清），
+    // 后续插入靠「空样式不复用」重新请求
+    const styles = Array.from(shadowRoot.querySelectorAll("style[data-wujie-css-href]")) as HTMLStyleElement[];
+    expect(styles).toHaveLength(1);
+    expect(styles[0].hasAttribute("data-wujie-css-pending")).toBe(false);
+
+    insertLink();
+    await flush();
+    expect(fetchCount).toBe(2);
   });
 
-  it("contentPromise reject 时（loadError 回调抛错）同样不残留带标记的占位", async () => {
+  it("contentPromise reject 时（loadError 回调抛错）同样保留空占位且不阻断重试", async () => {
     const href = "http://child.example.com/assets/reject.css";
     const id = "css-dedupe-reject";
 
@@ -260,8 +274,9 @@ describe("CSS 按 href 去重 / 失败时不得残留空占位", () => {
     await flush();
 
     expect(errored).toBe(1);
-    expect(shadowRoot.querySelectorAll("style[data-wujie-css-href]").length).toBe(0);
-    expect(shadowRoot.querySelectorAll("style").length).toBe(0);
+    const styles = Array.from(shadowRoot.querySelectorAll("style[data-wujie-css-href]")) as HTMLStyleElement[];
+    expect(styles).toHaveLength(1);
+    expect(styles[0].hasAttribute("data-wujie-css-pending")).toBe(false);
   });
 });
 

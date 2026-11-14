@@ -5,7 +5,15 @@ import processTpl, {
   ScriptBaseObject,
   StyleObject,
 } from "./template";
-import { defaultGetPublicPath, getInlineCode, requestIdleCallback, error, compose, getCurUrl } from "./utils";
+import {
+  defaultGetPublicPath,
+  getInlineCode,
+  requestIdleCallback,
+  error,
+  compose,
+  getCurUrl,
+  getAbsolutePath,
+} from "./utils";
 import {
   WUJIE_TIPS_NO_FETCH,
   WUJIE_TIPS_SCRIPT_ERROR_REQUESTED,
@@ -104,6 +112,9 @@ async function getEmbedHTML(template, styleResultList: StyleResultList): Promise
     styleResultList.map((styleResult, index) =>
       styleResult.contentPromise.then((content) => {
         if (styleResult.src) {
+          // 标记用绝对地址并做属性转义：动态插入侧的 styleHref 是绝对路径，
+          // href 含引号等字符时未转义会截断属性（对齐上游 #1109 的处理）
+          const hrefAttr = escapeHtmlAttr(getAbsolutePath(styleResult.src, styleResult.src));
           embedHTML = embedHTML.replace(
             genLinkReplaceSymbol(styleResult.src),
             /**
@@ -113,7 +124,7 @@ async function getEmbedHTML(template, styleResultList: StyleResultList): Promise
              */
             styleResult.ignore || !content
               ? `<link href="${styleResult.src}" rel="stylesheet" type="text/css">`
-              : `<style data-wujie-css-href="${styleResult.src}">/* ${styleResult.src} */${content}</style>`
+              : `<style data-wujie-css-href="${hrefAttr}">/* ${styleResult.src} */${content}</style>`
           );
         } else if (content) {
           embedHTML = embedHTML.replace(
@@ -127,6 +138,10 @@ async function getEmbedHTML(template, styleResultList: StyleResultList): Promise
 }
 
 const isInlineCode = (code) => code.startsWith("<");
+
+function escapeHtmlAttr(value: string): string {
+  return String(value).replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+}
 
 const fetchAssets = (
   src: string,
