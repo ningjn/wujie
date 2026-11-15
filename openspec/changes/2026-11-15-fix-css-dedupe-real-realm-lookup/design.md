@@ -82,16 +82,17 @@ jsdom 的 iframe `contentWindow` 具备独立原型链（explore 阶段已独立
 
 绝对化理由：相对 href 的解析依赖 iframe 文档 `<base>` 注入等间接机制；绝对地址与 style 分支一致、确定性强。
 
-可达路径与边界（review 核实后修正）：
+可达路径与边界（review 复审后修正）：
 
-- 该回退分支在主链路的实际可达条件是「内容为空」（请求失败）；`cssIgnores` 命中的样式在 `processTpl` 阶段已被转为注释占位（`template.ts` `genIgnoreAssetReplaceSymbol`），不进入 `getEmbedHTML` 此分支——`styleResult.ignore` 条件仅第三方直调 `processCssLoader` 可达。`cssExcludes` 命中的样式在 `importHTML` 即被 filter，与此分支无关。
+- 该回退分支主链路可达条件有二：**`cssIgnores` 命中**（`importHTML` 阶段对样式打 ignore 标记，`getExternalStyleSheets` 对 ignore 直接 resolve 空内容）与**请求失败**（`!content`）。HTML 属性式 `<link ignore>` 才在 `processTpl` 被 `genIgnoreAssetReplaceSymbol` 拦截（`template.ts` `LINK_IGNORE_REGEX` 匹配的是标签上的 ignore 属性），不进本分支。`cssExcludes` 命中的样式在 `importHTML` 即被 filter，与此分支无关。
+- 用户可见影响（cssIgnores 主链路用户）：保留 link 的 href 由原始串变为 URL 规范化+转义后的串——资源不变，形态可能变化（如引号→`%22`）。cssIgnores 的匹配发生在 `importHTML`（对原始 src 判定），不受回退 href 形态影响。
 - `getAbsolutePath(src, src)` 以 src 自身为 base，相对 src 是非法 base，URL 构造抛错后 catch 返回原值——**相对 src 不被绝对化，仅做属性转义**。主链路 src 已在 `processTpl` 经 `getEntirePath` 绝对化，进入 `getEmbedHTML` 的 src 恒为绝对地址，spec 场景「以绝对地址输出」自洽；相对形态行为与旧版一致（无回归），已由「相对地址保持相对形态」用例锁死。
 
 ## Risks / Trade-offs
 
 - [jsdom 与真实浏览器的 realm 细节差异] → D3 的元断言直接验证补丁生效这一前提本身，而非默认环境行为。
 - [沙箱未完成初始化时 hijack 先触发（shadowRoot 为 null）] → 渲染根为 null 时 `findStylesByCssHref` 返回空数组，行为等同「查不到」，退回正常加载路径；劫持安装时序上晚于 shadowRoot 赋值（`connectedCallback` → 渲染 → `patchRenderEffect`），正常链路不触发。
-- [回退 link 绝对化改变 ignore 场景的 URL 形态] → 同一资源，加载结果不变；如用户 cssExcludes 匹配依赖原始相对串（仅影响其自行拦截逻辑，不属本框架契约），风险极低。
+- [回退 link 绝对化改变 cssIgnores 场景的 URL 形态] → 同一资源，加载结果不变；cssIgnores 的匹配在 `importHTML` 对原始 src 判定，不受回退 href 形态影响（形态变化仅限浏览器加载时的 URL 表示），风险极低。
 
 ## Migration Plan
 
