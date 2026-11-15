@@ -15,6 +15,7 @@
 export {};
 
 const { patchRenderEffect, findStylesByCssHref } = require("../../src/effect");
+const { patchGetRootNode } = require("../../src/iframe");
 const { addSandboxCacheWithWujie, deleteWujieById } = require("../../src/common");
 const { processCssLoader, clearAssetsCache } = require("../../src/entry");
 const { genLinkReplaceSymbol } = require("../../src/template");
@@ -57,36 +58,62 @@ function createSandbox(id: string, iframe: HTMLIFrameElement, fetchImpl?: () => 
   };
 }
 
-/** 构造 shadow-root 模式的渲染根，并按需在 head 内放入入口 HTML 内联出来的 style */
+/**
+ * 构造 shadow-root 模式的渲染根，并按需在 head 内放入入口 HTML 内联出来的 style。
+ *
+ * 按运行时真实契约构造（shadow.ts renderTemplateToHtml + iframe.ts patchNodeEffect）：
+ * 1. 渲染根 html/head/body 由 sandbox iframe 的 document 创建（iframe realm 节点）
+ * 2. iframeWindow.__WUJIE.shadowRoot 指向渲染根
+ * 3. iframe realm 的 Node.prototype.getRootNode 装上真实补丁（patchGetRootNode），
+ *    渲染根内节点的根查询被改写为返回 sandbox iframe 文档
+ *
+ * 曾用主 realm document.createElement("head") 构造渲染根，原型链不受补丁影响，
+ * 导致去重查找域 bug 在单测中假阳性。
+ */
 function createShadowRender(href: string, id: string, fetchImpl?: () => Promise<any>, withEntryStyle = true) {
   const host = document.createElement("div");
   document.body.appendChild(host);
   const shadowRoot: any = host.attachShadow({ mode: "open" });
 
-  const head = document.createElement("head");
-  const body = document.createElement("body");
+  const iframe = document.createElement("iframe");
+  document.body.appendChild(iframe);
+  const iframeWindow = iframe.contentWindow;
+  const iframeDocument = iframeWindow.document;
+
+  const html = iframeDocument.createElement("html");
+  html.innerHTML = "<head></head><body></body>";
+  const head = html.querySelector("head");
+  const body = html.querySelector("body");
   if (withEntryStyle) {
-    const entryStyle = document.createElement("style");
+    const entryStyle = iframeDocument.createElement("style");
     entryStyle.setAttribute("data-wujie-css-href", href);
     entryStyle.textContent = `/* ${href} */.entry{color:blue}`;
     head.appendChild(entryStyle);
   }
-  shadowRoot.appendChild(head);
-  shadowRoot.appendChild(body);
+  shadowRoot.appendChild(html);
   shadowRoot.head = head;
   shadowRoot.body = body;
 
-  const iframe = document.createElement("iframe");
-  document.body.appendChild(iframe);
-
+  // 运行时语义：__WUJIE 与 sandbox 缓存里的对象是同一个，且持有渲染根引用
   const sandbox = createSandbox(id, iframe, fetchImpl);
+  sandbox.shadowRoot = shadowRoot;
+  (iframeWindow as any).__WUJIE = sandbox;
+  patchGetRootNode(iframeWindow);
   addSandboxCacheWithWujie(id, sandbox);
   usedIds.push(id);
   patchRenderEffect(shadowRoot, id, false);
-  return { shadowRoot, sandbox, host, iframe };
+  return { shadowRoot, sandbox, host, iframe, renderHead: head, iframeDocument };
 }
 
 describe("CSS 按 href 去重 / 查找域必须是渲染根", () => {
+  it("测试环境元断言：渲染根 head 的 getRootNode 被真实补丁改写为 sandbox iframe 文档", () => {
+    // 防环境失真的哨兵：若 jsdom realm 行为变化导致补丁不生效（本断言失败），
+    // 其余「去重」用例可能退回假阳性，须先修测试环境再信任结果
+    const href = "http://child.example.com/assets/meta.css";
+    const { renderHead, iframeDocument } = createShadowRender(href, "css-dedupe-meta", undefined, false);
+    expect(renderHead.getRootNode()).toBe(iframeDocument);
+  });
+
   it("shadow-root 模式：入口 HTML 已内联同 href 样式时不再重复生成 style", async () => {
     const href = "http://child.example.com/assets/index.css";
     const id = "css-dedupe-shadow";
@@ -130,6 +157,8 @@ describe("CSS 按 href 去重 / 查找域必须是渲染根", () => {
 
     const sandbox = createSandbox(id, sandboxIframe);
     sandbox.degrade = true;
+    // 降级模式：sandbox.document 即渲染 iframe 的文档（sandbox.ts initRenderIframeAndContainer）
+    sandbox.document = renderDocument;
     addSandboxCacheWithWujie(id, sandbox);
     usedIds.push(id);
     patchRenderEffect(renderDocument as any, id, true);
@@ -299,6 +328,20 @@ describe("入口 HTML 内联失败时不得留下已加载标记", () => {
 
     expect(html.indexOf("data-wujie-css-href")).toBe(-1);
     expect(html.indexOf(`<link href="${src}"`)).not.toBe(-1);
+  });
+
+  it("回退 link 的 href 做属性转义，含引号的地址不截断属性", async () => {
+    // src 由子应用自身 HTML 派生，含双引号时未转义的 href 会截断属性；
+    // hrefAttr 走 getAbsolutePath（与 style 分支同款）：URL 规范化将引号百分号编码为 %22，
+    // 再叠加 escapeHtmlAttr 属性转义，属性不会被引号截断
+    const src = 'http://child.example.com/assets/a"b.css';
+    const template = `<html><head>${genLinkReplaceSymbol(src)}</head><body></body></html>`;
+
+    const html = await processCssLoader(createEntrySandbox(), template, () => [
+      { src, contentPromise: Promise.resolve("") },
+    ]);
+
+    expect(html).toContain(`<link href="http://child.example.com/assets/a%22b.css" rel="stylesheet" type="text/css">`);
   });
 
   it("内容非空时仍然输出带标记的 style", async () => {

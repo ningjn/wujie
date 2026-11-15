@@ -123,7 +123,7 @@ async function getEmbedHTML(template, styleResultList: StyleResultList): Promise
              * 使该地址既无法内联也无法重试。保留原始 link 交给浏览器自行加载/重试。
              */
             styleResult.ignore || !content
-              ? `<link href="${styleResult.src}" rel="stylesheet" type="text/css">`
+              ? `<link href="${hrefAttr}" rel="stylesheet" type="text/css">`
               : `<style data-wujie-css-href="${hrefAttr}">/* ${styleResult.src} */${content}</style>`
           );
         } else if (content) {

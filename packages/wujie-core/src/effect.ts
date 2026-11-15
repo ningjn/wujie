@@ -354,21 +354,6 @@ export function hasStyleSheetContent(style: HTMLStyleElement): boolean {
 }
 
 /**
- * 取插入点所在的渲染根。
- * - 非降级模式：插入点位于 shadowRoot 内，返回 ShadowRoot
- * - 降级模式：插入点位于渲染 iframe 的 document 内，返回该 Document
- * 取不到时（游离节点等）回退到 sandbox iframe 的文档。
- *
- * 用 nodeType / host 做鸭子类型判断，避免跨 realm 的 instanceof 问题。
- */
-function getRenderRoot(insertTarget: Node, fallback: Document | null): Document | ShadowRoot | null {
-  const root = insertTarget.getRootNode?.();
-  if (root && (root as ShadowRoot).host) return root as ShadowRoot;
-  if (root && root.nodeType === 9) return root as Document;
-  return fallback;
-}
-
-/**
  * 命中去重后对原 link 补发事件。
  *
  * 必须异步派发：消费方是在 appendChild 返回之后才 addEventListener，
@@ -453,14 +438,16 @@ function rewriteAppendOrInsertChild(opts: {
             if (!styleHref || exclude) return;
 
             // 入口 HTML 已转成 style，或先前动态插入已占位时，不再插第二份。
-            // 查找域优先渲染根：入口 HTML 内联的 style 落在渲染根上
-            // （shadow-root 模式是 shadowRoot，降级模式是渲染 iframe 的 document），
-            // 而不是跑 JS 的 sandbox iframe 文档——两者不是同一棵树，只查后者时去重恒不命中；
+            // 查找域直接取 sandbox 持有的渲染根（shadow-root 模式是 shadowRoot，降级模式是
+            // 渲染 iframe 的 document），而不是跑 JS 的 sandbox iframe 文档——两者不是同一棵树，
+            // 只查后者时去重恒不命中。不可用 getRootNode() 从插入点推断：渲染根 head/body 是
+            // iframe realm 节点，其 getRootNode 被 patchNodeEffect 改写为返回 sandbox iframe
+            // 文档（子应用侧的身份语义），推断结果恒等于兜底域，真实链路去重失效。
             // sandbox iframe 文档仍作兜底查找。
             // 仍需对原 link 派发事件，避免 Vite preload 一直等待。
             // pending 表示原来那次请求还没结束，此时不能派发 load，否则 preload 后面的 chunk 会提前执行。
             // 已有样式都为空时不复用，按原流程重新请求，请求失败的情况可以借此恢复。
-            const renderRoot = getRenderRoot(this, iframeDocument);
+            const renderRoot = sandbox.degrade ? sandbox.document : sandbox.shadowRoot;
             const existingStyles = [
               ...findStylesByCssHref(renderRoot, styleHref),
               ...findStylesByCssHref(iframeDocument, styleHref),

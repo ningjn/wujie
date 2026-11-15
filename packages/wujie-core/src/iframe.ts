@@ -787,17 +787,28 @@ export function patchNodeOwnerDocument(iframeWindow: Window): void {
  * 3、修正未打实例补丁节点的 ownerDocument / baseURI
  * @param iframeWindow
  */
-function patchNodeEffect(iframeWindow: Window): void {
+/**
+ * 劫持 iframe realm 的 Node.prototype.getRootNode：
+ * 渲染根（shadowRoot）内的节点在子应用侧做根查询时返回 sandbox iframe 文档，
+ * 与子应用 JS 运行所在的文档身份保持一致。
+ *
+ * 独立导出供单测安装与运行时完全相同的补丁，复刻真实 realm 契约。
+ */
+export function patchGetRootNode(iframeWindow: Window): void {
   const rawGetRootNode = iframeWindow.Node.prototype.getRootNode;
-  const rawAppendChild = iframeWindow.Node.prototype.appendChild;
-  const rawInsertRule = iframeWindow.Node.prototype.insertBefore;
-  const rawRemoveChild = iframeWindow.Node.prototype.removeChild;
-  patchNodeOwnerDocument(iframeWindow);
   iframeWindow.Node.prototype.getRootNode = function (options?: GetRootNodeOptions): Node {
     const rootNode = rawGetRootNode.call(this, options);
     if (rootNode === iframeWindow.__WUJIE.shadowRoot) return iframeWindow.document;
     else return rootNode;
   };
+}
+
+function patchNodeEffect(iframeWindow: Window): void {
+  const rawAppendChild = iframeWindow.Node.prototype.appendChild;
+  const rawInsertRule = iframeWindow.Node.prototype.insertBefore;
+  const rawRemoveChild = iframeWindow.Node.prototype.removeChild;
+  patchNodeOwnerDocument(iframeWindow);
+  patchGetRootNode(iframeWindow);
   iframeWindow.Node.prototype.appendChild = function <T extends Node>(node: T): T {
     const res = rawAppendChild.call(this, node);
     patchElementEffect(node, iframeWindow);
