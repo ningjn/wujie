@@ -781,13 +781,6 @@ export function patchNodeOwnerDocument(iframeWindow: Window): void {
 }
 
 /**
- * patch Node effect
- * 1、处理 getRootNode
- * 2、处理 appendChild、insertBefore，当插入的节点为 svg 时，createElement 的 patch 会被去除，需要重新 patch
- * 3、修正未打实例补丁节点的 ownerDocument / baseURI
- * @param iframeWindow
- */
-/**
  * 劫持 iframe realm 的 Node.prototype.getRootNode：
  * 渲染根（shadowRoot）内的节点在子应用侧做根查询时返回 sandbox iframe 文档，
  * 与子应用 JS 运行所在的文档身份保持一致。
@@ -803,6 +796,13 @@ export function patchGetRootNode(iframeWindow: Window): void {
   };
 }
 
+/**
+ * patch Node effect
+ * 1、处理 getRootNode（委托 patchGetRootNode）
+ * 2、处理 appendChild、insertBefore，当插入的节点为 svg 时，createElement 的 patch 会被去除，需要重新 patch
+ * 3、修正未打实例补丁节点的 ownerDocument / baseURI
+ * @param iframeWindow
+ */
 function patchNodeEffect(iframeWindow: Window): void {
   const rawAppendChild = iframeWindow.Node.prototype.appendChild;
   const rawInsertRule = iframeWindow.Node.prototype.insertBefore;

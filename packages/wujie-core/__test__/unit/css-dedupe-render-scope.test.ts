@@ -344,6 +344,22 @@ describe("入口 HTML 内联失败时不得留下已加载标记", () => {
     expect(html).toContain(`<link href="http://child.example.com/assets/a%22b.css" rel="stylesheet" type="text/css">`);
   });
 
+  it("回退 link 的相对地址保持相对形态，仅做属性转义", async () => {
+    // getAbsolutePath(src, src) 以 src 自身为 base，相对地址是非法 base，
+    // URL 构造抛错后 catch 返回原值——相对 src 不被绝对化，仅做属性转义。
+    // 主链路 src 已在 processTpl 经 getEntirePath 绝对化（template.ts），
+    // 相对形态仅可能来自第三方直调 processCssLoader；锁死该边界，
+    // 防止未来改 base 传参时无感知地改变回退 href 形态。
+    const src = 'assets/b"c.css';
+    const template = `<html><head>${genLinkReplaceSymbol(src)}</head><body></body></html>`;
+
+    const html = await processCssLoader(createEntrySandbox(), template, () => [
+      { src, contentPromise: Promise.resolve("") },
+    ]);
+
+    expect(html).toContain(`<link href="assets/b&quot;c.css" rel="stylesheet" type="text/css">`);
+  });
+
   it("内容非空时仍然输出带标记的 style", async () => {
     const src = "http://child.example.com/assets/entry-ok.css";
     const template = `<html><head>${genLinkReplaceSymbol(src)}</head><body></body></html>`;

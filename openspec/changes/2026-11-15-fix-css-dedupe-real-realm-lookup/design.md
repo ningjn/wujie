@@ -80,7 +80,12 @@ jsdom 的 iframe `contentWindow` 具备独立原型链（explore 阶段已独立
 
 内联失败/ignore 分支输出 `<link href="${hrefAttr}" ...>`（117 行已计算的转义+绝对化值）。
 
-绝对化理由：相对 href 的解析依赖 iframe 文档 `<base>` 注入等间接机制；绝对地址与 style 分支一致、确定性强。`ignore`（cssExcludes）场景浏览器加载的资源不变，仅 URL 形态由相对变绝对。
+绝对化理由：相对 href 的解析依赖 iframe 文档 `<base>` 注入等间接机制；绝对地址与 style 分支一致、确定性强。
+
+可达路径与边界（review 核实后修正）：
+
+- 该回退分支在主链路的实际可达条件是「内容为空」（请求失败）；`cssIgnores` 命中的样式在 `processTpl` 阶段已被转为注释占位（`template.ts` `genIgnoreAssetReplaceSymbol`），不进入 `getEmbedHTML` 此分支——`styleResult.ignore` 条件仅第三方直调 `processCssLoader` 可达。`cssExcludes` 命中的样式在 `importHTML` 即被 filter，与此分支无关。
+- `getAbsolutePath(src, src)` 以 src 自身为 base，相对 src 是非法 base，URL 构造抛错后 catch 返回原值——**相对 src 不被绝对化，仅做属性转义**。主链路 src 已在 `processTpl` 经 `getEntirePath` 绝对化，进入 `getEmbedHTML` 的 src 恒为绝对地址，spec 场景「以绝对地址输出」自洽；相对形态行为与旧版一致（无回归），已由「相对地址保持相对形态」用例锁死。
 
 ## Risks / Trade-offs
 
