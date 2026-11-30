@@ -1,6 +1,6 @@
 {
   "name": "main-vue",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "private": true,
   "scripts": {
     "start": "vue-cli-service serve",
@@ -13,8 +13,8 @@
     "vue": "^3.5.44",
     "vue-router": "4.6.4",
     "whatwg-fetch": "^3.6.20",
-    "wujie": "workspace:^2.1.0",
-    "wujie-vue3": "workspace:^2.1.0"
+    "wujie": "workspace:^2.1.1",
+    "wujie-vue3": "workspace:^2.1.1"
   },
   "devDependencies": {
     "@babel/plugin-proposal-nullish-coalescing-operator": "^7.18.6",

@@ -73,10 +73,10 @@ importers:
         specifier: ^3.6.20
         version: 3.6.20
       wujie:
-        specifier: workspace:^2.1.0
+        specifier: workspace:^2.1.1
         version: link:../../packages/wujie-core
       wujie-vue3:
-        specifier: workspace:^2.1.0
+        specifier: workspace:^2.1.1
         version: link:../../packages/wujie-vue3
     devDependencies:
       '@babel/plugin-proposal-nullish-coalescing-operator':
@@ -320,7 +320,7 @@ importers:
   packages/wujie-vue3:
     dependencies:
       wujie:
-        specifier: workspace:2.1.0
+        specifier: workspace:2.1.1
         version: link:../wujie-core
     devDependencies:
       '@babel/cli':
