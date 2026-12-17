@@ -1,7 +1,8 @@
 /**
  * 空模板场景下渲染根完整性回归测试（OpenSpec change: fix-empty-template-partial-init）
  *
- * 背景：上游 PR #1112 为解决「首次加载闪现 undefined 文本」，在 renderTemplateToShadowRoot /
+ * 背景：PR #1112（为解决「首次加载闪现 undefined 文本」，本仓库曾以 cherry-pick 引入，
+ * 未合入 upstream/master）在 renderTemplateToShadowRoot /
  * renderTemplateToIframe 的**最开头**加了 `if (!template) return;`。
  * 但该早退发生在「渲染根准备」之前，导致：
  *   - shadowRoot.head / shadowRoot.body 未被赋值 → patchRenderEffect 无法安装、

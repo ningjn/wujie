@@ -235,16 +235,6 @@ function renderTemplateToHtml(iframeWindow: Window, template: string): HTMLHtmlE
   for (let i = 0; i < sourceAttributes.length; i++) {
     html.setAttribute(sourceAttributes[i].name, sourceAttributes[i].value);
   }
-  const ElementIterator = document.createTreeWalker(html, NodeFilter.SHOW_ELEMENT, null, false);
-  let nextElement = ElementIterator.currentNode as HTMLElement;
-  while (nextElement) {
-    patchElementEffect(nextElement, iframeWindow);
-    const relativeAttr = relativeElementTagAttrMap[nextElement.tagName];
-    const url = nextElement[relativeAttr];
-    if (relativeAttr && nextElement.hasAttribute(relativeAttr))
-      nextElement.setAttribute(relativeAttr, getAbsolutePath(url, nextElement.baseURI || ""));
-    nextElement = ElementIterator.nextNode() as HTMLElement;
-  }
   // 先补齐 head/body，再决定 sandbox.head / sandbox.body：
   // 顺序颠倒会让赋值拿到 null，进而使后续 replaceHeadAndBody 拿到空引用
   if (!html.querySelector("head")) {
@@ -261,6 +251,18 @@ function renderTemplateToHtml(iframeWindow: Window, template: string): HTMLHtmlE
   } else {
     sandbox.head = html.querySelector("head");
     sandbox.body = html.querySelector("body");
+  }
+  // 逐元素补丁必须排在最后：再次渲染时 replaceHeadAndBody 用 cloneNode 生成最终留在 DOM 里的元素，
+  // 排在它前面会让补丁留在随后被丢弃的原始节点上，插件钩子 patchElementHook 也随之下发到错误的元素
+  const ElementIterator = document.createTreeWalker(html, NodeFilter.SHOW_ELEMENT, null, false);
+  let nextElement = ElementIterator.currentNode as HTMLElement;
+  while (nextElement) {
+    patchElementEffect(nextElement, iframeWindow);
+    const relativeAttr = relativeElementTagAttrMap[nextElement.tagName];
+    const url = nextElement[relativeAttr];
+    if (relativeAttr && nextElement.hasAttribute(relativeAttr))
+      nextElement.setAttribute(relativeAttr, getAbsolutePath(url, nextElement.baseURI || ""));
+    nextElement = ElementIterator.nextNode() as HTMLElement;
   }
   return html;
 }
@@ -294,16 +296,16 @@ const emptyTemplateWarned = new WeakSet<Wujie>();
 /**
  * 确保渲染根内存在一个**自带 head 与 body** 的 html（空模板场景）。
  *
- * 不能直接取渲染根内的第一个 html：多次渲染后（!alive && execFlag 路径下
- * replaceHeadAndBody 会把旧 head/body 搬进新 html），旧的 html 会变成无 head 的空壳，
- * 直接使用会让 shadowRoot.head 变成 null，进而使 patchRenderEffect 抛错。
+ * 真实渲染每次都会先清掉旧 html 再追加新 html，稳态下渲染根只有一个 html。
+ * 但真实渲染进行中（head/body 已被搬进尚未追加的新 html）旧 html 会暂时只剩空壳，
+ * 此时到达的空模板渲染不能直接拿它用：那会让 shadowRoot.head 变成 null，
+ * 进而使 patchRenderEffect 抛错。所以这里只认自带 head 与 body 的 html。
  *
  */
 function ensureEmptyRenderRoot(shadowRoot: ShadowRoot, iframeWindow: Window): HTMLHtmlElement {
   const candidates = Array.from(shadowRoot.querySelectorAll("html")) as HTMLHtmlElement[];
-  // 优先复用自带 head/body 的 html（此前真实渲染留下的）：
-  // 取**最后一个**而不是第一个 —— 真实渲染路径每次都追加新 html，
-  // 最早那个 html 的 head 可能是过期的（与真实路径取「刚 append 的那个」保持对称）
+  // 优先复用自带 head/body 的 html（此前真实渲染或空模板路径留下的）。
+  // 从后往前找：新的 html 排在后面，防御性地兼容渲染根内异常残留多个 html 的情况
   for (let i = candidates.length - 1; i >= 0; i--) {
     const item = candidates[i];
     if (item.querySelector("head") && item.querySelector("body")) return item;
@@ -323,16 +325,22 @@ function ensureEmptyRenderRoot(shadowRoot: ShadowRoot, iframeWindow: Window): HT
   return html;
 }
 
-/** 移除渲染根内的空骨架（若有） */
-function removeEmptyRenderRoot(shadowRoot: ShadowRoot): void {
-  const skeleton = shadowRoot.querySelector(`html[${WUJIE_EMPTY_SKELETON_FLAG}]`);
-  if (!skeleton) return;
-  /**
-   * 必须用 remove() 而不是 skeleton.parentNode.removeChild(skeleton)：
-   * 空模板路径给 html 打的 parentNode 补丁会把 parentNode 指向 iframeWindow.document，
-   * 用它做 removeChild 的接收者会抛 NotFoundError。remove() 走内部父节点，不受影响。
-   */
-  skeleton.remove();
+/**
+ * 追加新 html 之前，清掉渲染根内已有的 html。此时渲染根里的 html 都已过期：
+ * - 空模板路径留下的空骨架（带 WUJIE_EMPTY_SKELETON_FLAG）
+ * - 历次渲染留下的旧 html：再次渲染时 head/body 已被搬进新 html，它只剩空壳
+ *
+ * 清理后渲染根内只有刚追加的 html。documentElement、scrollingElement、document 的事件处理属性
+ * 都按渲染根的首个子元素取值，残留的旧 html 会让它们全部指向过期节点。
+ *
+ * 必须用 remove() 而不是 parentNode.removeChild(...)：空模板路径给 html 打的 parentNode 补丁
+ * 会把 parentNode 指向 iframeWindow.document，用它做 removeChild 的接收者会抛 NotFoundError。
+ * remove() 走内部父节点，不受影响。
+ */
+function removeStaleHtmlRoots(shadowRoot: ShadowRoot): void {
+  Array.from(shadowRoot.children).forEach((child) => {
+    if (child.tagName === "HTML") child.remove();
+  });
 }
 
 /**
@@ -346,7 +354,8 @@ export async function renderTemplateToShadowRoot(
   /**
    * 模板为空时不渲染任何内容，但渲染根必须保持可用。
    *
-   * 上游 PR #1112 在这里直接 return，把「渲染根准备」也一起跳过了，导致
+   * PR #1112（为解决「首次加载闪现 undefined 文本」，本仓库曾以 cherry-pick 引入，
+   * 未合入 upstream/master）在这里直接 return，把「渲染根准备」也一起跳过了，导致
    * shadowRoot.head / shadowRoot.body 始终是 undefined：子应用侧 document.head 为 undefined、
    * patchRenderEffect 未安装（动态注入的样式/脚本不被接管）、
    * sandbox.head / sandbox.body 也为空（后续 replaceHeadAndBody 会拿到空引用）。
@@ -376,22 +385,22 @@ export async function renderTemplateToShadowRoot(
   const html = renderTemplateToHtml(iframeWindow, template);
   // 处理 css-before-loader 和 css-after-loader
   const processedHtml = await processCssLoaderForTemplate(iframeWindow.__WUJIE, html);
-  // 移除空骨架与追加真实 html 必须相邻执行（中间不能有 await）：
-  // 否则并发的空渲染会重新创建骨架，导致渲染根内并存两个 <html>、
-  // shadowRoot.firstElementChild 指向空壳
-  removeEmptyRenderRoot(shadowRoot);
+  // 清理旧 html 与追加新 html 必须相邻执行（中间不能有 await）：
+  // 否则并发的空渲染会重新创建骨架，导致渲染根内并存两个 <html>
+  removeStaleHtmlRoots(shadowRoot);
   // change ownerDocument
   shadowRoot.appendChild(processedHtml);
   const shade = document.createElement("div");
   shade.setAttribute("style", WUJIE_SHADE_STYLE);
   processedHtml.insertBefore(shade, processedHtml.firstChild);
-  // 取承载内容的 html 自身的 head/body（与空模板路径对称）：
-  // 多次渲染后渲染根内可能残留旧的 html，用渲染根范围的 querySelector 会取到过期的 head
+  // 取承载内容的 html 自身的 head/body（与空模板路径对称）。
+  // 不用渲染根范围的 querySelector：它与上面的清理之间隔着 await processCssLoaderForTemplate，
+  // 查询时可能命中清理之前的旧 html
   shadowRoot.head = processedHtml.querySelector("head") as HTMLHeadElement;
   shadowRoot.body = processedHtml.querySelector("body") as HTMLBodyElement;
 
-  const shadowHtml = shadowRoot.firstElementChild as HTMLElement;
-  patchShadowHtmlElement(shadowHtml, iframeWindow);
+  // html 补丁显式打在刚追加的元素上，不按渲染根首个子元素取值
+  patchShadowHtmlElement(processedHtml, iframeWindow);
 
   patchRenderEffect(shadowRoot, iframeWindow.__WUJIE.id, false);
 }
