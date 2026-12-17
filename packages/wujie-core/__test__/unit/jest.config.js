@@ -3,6 +3,8 @@
  * https://jestjs.io/docs/configuration
  */
 
+const path = require("path");
+
 module.exports = {
   // All imported modules in your tests should be mocked automatically
   // automock: false,
@@ -20,10 +22,12 @@ module.exports = {
   collectCoverage: true,
 
   // An array of glob patterns indicating a set of files for which coverage information should be collected
-  // collectCoverageFrom: undefined,
+  // 相对 rootDir（包根）。显式声明后，没有被任何用例加载的源码文件也会出现在覆盖率表里
+  collectCoverageFrom: ["src/**/*.ts"],
 
   // The directory where Jest should output its coverage files
-  coverageDirectory: "coverage",
+  // 保持原有输出位置，已被 .gitignore 的 coverage 规则忽略
+  coverageDirectory: "<rootDir>/__test__/unit/coverage",
 
   // An array of regexp pattern strings used to skip coverage collection
   // coveragePathIgnorePatterns: [
@@ -62,7 +66,7 @@ module.exports = {
   // A set of global variables that need to be available in all test environments
   globals: {
     "ts-jest": {
-      tsconfig: "<rootDir>/tsconfig.json",
+      tsconfig: "<rootDir>/__test__/unit/tsconfig.json",
     },
   },
 
@@ -86,7 +90,7 @@ module.exports = {
 
   // A map from regular expressions to module names or to arrays of module names that allow to stub out resources with a single module
   moduleNameMapper: {
-    "^wujie$": "<rootDir>/../../src/index.ts",
+    "^wujie$": "<rootDir>/src/index.ts",
   },
 
   // An array of regexp pattern strings, matched against all module paths before considered 'visible' to the module loader
@@ -123,12 +127,13 @@ module.exports = {
   // restoreMocks: false,
 
   // The root directory that Jest should scan for tests and modules within
-  // rootDir: undefined,
+  // 必须是包根（默认是本配置文件所在的 __test__/unit）：Jest 只插桩并统计 rootDir 之下的文件，
+  // 源码 src/ 若落在 rootDir 之外，覆盖率会恒为空表
+  rootDir: path.join(__dirname, "../.."),
 
   // A list of paths to directories that Jest should use to search for files in
-  // roots: [
-  //   "<rootDir>"
-  // ],
+  // 只扫描源码与单测目录，避免把 lib/、esm/ 等构建产物纳入 haste map
+  roots: ["<rootDir>/src", "<rootDir>/__test__/unit"],
 
   // Allows you to use a custom runner instead of Jest's default test runner
   // runner: "jest-runner",
@@ -137,7 +142,7 @@ module.exports = {
   // setupFiles: [],
 
   // A list of paths to modules that run some code to configure or set up the testing framework before each test
-  setupFilesAfterEnv: ['<rootDir>/jestSetup.js'],
+  setupFilesAfterEnv: ['<rootDir>/__test__/unit/jestSetup.js'],
 
   // The number of seconds after which a test is considered as slow and reported as such in the results.
   // slowTestThreshold: 5,
@@ -155,7 +160,7 @@ module.exports = {
   // testLocationInResults: false,
 
   // The glob patterns Jest uses to detect test files
-  testMatch: ["<rootDir>/*.test.ts"],
+  testMatch: ["<rootDir>/__test__/unit/*.test.ts"],
 
   // An array of regexp pattern strings that are matched against all test paths, matched tests are skipped
   // testPathIgnorePatterns: [
