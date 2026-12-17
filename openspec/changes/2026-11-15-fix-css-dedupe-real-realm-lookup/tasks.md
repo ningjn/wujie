@@ -24,8 +24,8 @@
 
 - [x] 5.1 运行 `pnpm run test:unit`，确认 `packages/wujie-core` 全部单测通过且退出码 0；验证方式：jest 输出 `Test Suites: N passed`、无 failed
 - [x] 5.2 运行集成测试（容器环境，注意先执行 `kill-integration-ports` 陷阱规避步骤，勿覆盖 jest-puppeteer 配置）：`npm run test:integration` 退出码 0；验证方式：集成套件全部 PASS
-- [ ] 5.3 对改动文件运行 eslint（`effect.ts`、`iframe.ts`、`entry.ts`、测试文件），确认无告警；验证方式：eslint 输出为空
-- [ ] 5.4 以中文提交信息 `fix: CSS 去重查找域改用 sandbox 渲染根引用，修复真实运行时重复注入` 提交本次改动；验证方式：`git log --oneline -1` 显示新提交
+- [x] 5.3 对改动文件运行 eslint（`effect.ts`、`iframe.ts`、`entry.ts`、测试文件），确认无告警；验证方式：eslint 输出为空
+- [x] 5.4 以中文提交信息 `fix: CSS 去重查找域改用 sandbox 渲染根引用，修复真实运行时重复注入` 提交本次改动；验证方式：`git log --oneline -1` 显示新提交
 
 ## Workflow follow-up
 

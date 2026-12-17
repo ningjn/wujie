@@ -33,5 +33,5 @@
 #### Scenario: 入口 HTML 内联失败时不得留下已加载标记
 - **WHEN** 入口 HTML 中的外链 CSS 加载失败、内容为空
 - **THEN** 系统 SHALL NOT 在渲染根内留下带该地址去重标记的样式元素
-- **AND** 系统 SHALL 保留原始 `<link>` 以便浏览器自行重试
-- **AND** 保留的 `<link>` 的 `href` SHALL 经属性转义并以绝对地址输出
+- **AND** 系统 SHALL 输出一个指向该地址的 `<link>`（按 `href` 重建）交给浏览器自行重试
+- **AND** 该 `<link>` 的 `href` SHALL 经属性转义并以绝对地址输出

@@ -1,12 +1,15 @@
 /**
  * CSS 去重查找域回归测试（OpenSpec change: fix-css-dedupe-render-scope）
  *
- * 背景：上游 PR #1109 的「按 href 去重外链 CSS」依赖 findStyleByCssHref 在正确的渲染根内查找。
- * 实现里查的是 sandbox iframe 的 contentDocument，而入口 HTML 内联出来的
- * <style data-wujie-css-href> 实际落在渲染根上：
+ * 背景：上游 PR #1109 的「按 href 去重外链 CSS」依赖 findStyleByCssHref 在入口内联样式所在的树内查找。
+ * 上游实现查的是 sandbox iframe 的 contentDocument，而入口 HTML 内联出来的
+ * <style data-wujie-css-href> 落在渲染根上：
  *   - 非降级（shadow-root 模式）：shadowRoot.head
  *   - 降级模式：渲染 iframe 的 document
- * 两者从来不是同一棵树 → 去重查询恒不命中，重复 CSS 依旧复现。
+ * 本地实现改为直接取 sandbox 持有的渲染根，不依赖 getRootNode() 推断，也不依赖
+ * patchDocumentEffect 的原型补丁。真实运行时该补丁会把 iframe 文档上的查询路由到 shadowRoot，
+ * 上游写法同样能命中；本夹具没有安装它，所以「只查 iframe 文档」在这里会落空——
+ * 用例证明的是查找域不依赖这层补丁，而不是上游写法在运行时失效。
  *
  * 本文件覆盖的是**真实劫持链路**（patchRenderEffect + 动态插入 <link>），
  * 而不只是 findStyleByCssHref 这个纯函数——纯函数测试无法发现查找域写错。
@@ -318,7 +321,7 @@ describe("入口 HTML 内联失败时不得留下已加载标记", () => {
     };
   }
 
-  it("内容为空的样式应保留原始 link，且不产生 data-wujie-css-href", async () => {
+  it("内容为空的样式应回退输出同地址的 link，且不产生 data-wujie-css-href", async () => {
     const src = "http://child.example.com/assets/entry-fail.css";
     const template = `<html><head>${genLinkReplaceSymbol(src)}</head><body></body></html>`;
 

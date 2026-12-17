@@ -120,7 +120,8 @@ async function getEmbedHTML(template, styleResultList: StyleResultList): Promise
             /**
              * 内容为空说明 CSS 没有加载成功（fetchAssets 对 cssFlag 的失败路径 resolve 成 ""）。
              * 此时不能输出带去重标记的 style：它会被去重查询命中，
-             * 使该地址既无法内联也无法重试。保留原始 link 交给浏览器自行加载/重试。
+             * 使该地址既无法内联也无法重试。改为输出一个指向该地址的 <link>
+             * （按 href 重建，只保留 href）交给浏览器自行加载/重试。
              */
             styleResult.ignore || !content
               ? `<link href="${hrefAttr}" rel="stylesheet" type="text/css">`
