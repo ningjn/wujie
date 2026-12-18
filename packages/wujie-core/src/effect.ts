@@ -326,12 +326,8 @@ export function canonicalCssHref(href: string): string {
  * 匹配动态占位和入口 HTML 写入的 data-wujie-css-href；
  * 没有该属性时，兼容旧的注释形态：style 文本以 `/* href *\/` 开头。
  * 不用属性选择器：href 里的引号会截断选择器，入口 HTML 又必须先做属性转义。
- *
- * 查找域既可以是 Document（降级模式的渲染 iframe 文档），
- * 也可以是 ShadowRoot（shadow-root 模式）——入口 HTML 内联的 style 落在渲染根上，
- * 查找时先查渲染根、sandbox iframe 文档兜底（见 loadStyleSheet 调用点）。
  */
-export function findStylesByCssHref(doc: Document | ShadowRoot | null, href: string): HTMLStyleElement[] {
+export function findStylesByCssHref(doc: Document | null, href: string): HTMLStyleElement[] {
   if (!href || !doc) return [];
   const target = canonicalCssHref(href);
   const styles = doc.querySelectorAll("style");
@@ -438,22 +434,14 @@ function rewriteAppendOrInsertChild(opts: {
             if (!styleHref || exclude) return;
 
             // 入口 HTML 已转成 style，或先前动态插入已占位时，不再插第二份。
-            // 查找域直接取 sandbox 持有的渲染根（shadow-root 模式是 shadowRoot，降级模式是
-            // 渲染 iframe 的 document），不用 getRootNode() 从插入点推断：渲染根 head/body 是
-            // iframe realm 节点，其 getRootNode 被 patchNodeEffect 改写为返回 sandbox iframe
-            // 文档（子应用侧的身份语义），推断结果恒等于兜底域。
-            // 只查 sandbox iframe 文档在真实运行时同样能命中——patchDocumentEffect 在
-            // Document.prototype 上安装的 getter 会把 iframe 文档上的查询路由到 shadowRoot。
-            // 显式取渲染根是为了不依赖这层原型补丁：未安装它的环境（如 jsdom 单测夹具）里
-            // 只查 iframe 文档会落空。sandbox iframe 文档仍作兜底查找。
             // 仍需对原 link 派发事件，避免 Vite preload 一直等待。
             // pending 表示原来那次请求还没结束，此时不能派发 load，否则 preload 后面的 chunk 会提前执行。
             // 已有样式都为空时不复用，按原流程重新请求，请求失败的情况可以借此恢复。
-            const renderRoot = sandbox.degrade ? sandbox.document : sandbox.shadowRoot;
-            const existingStyles = [
-              ...findStylesByCssHref(renderRoot, styleHref),
-              ...findStylesByCssHref(iframeDocument, styleHref),
-            ];
+            // 这里只查 sandbox iframe 文档：运行时 patchDocumentEffect 会把该文档上的查询路由到渲染根
+            // （经 proxyDocument），所以能找到入口内联在渲染根里的样式。不要改成显式取渲染根——
+            // 与上游写法在运行时等价，只会多出一份本地差异。夹具须复刻这条路由，
+            // 见 css-dedupe-render-scope.test.ts。
+            const existingStyles = findStylesByCssHref(iframeDocument, styleHref);
             if (existingStyles.some(hasStyleSheetContent)) {
               dispatchStyleSheetLoadAsync(linkElement);
               return;
@@ -490,8 +478,7 @@ function rewriteAppendOrInsertChild(opts: {
                     // 填充 CSS 内容到占位元素
                     // 处理css-loader插件
                     const cssLoader = getCssLoader({ plugins, replace });
-                    const cssContent = cssLoader(content, src, curUrl);
-                    placeholderElement.innerHTML = cssContent;
+                    placeholderElement.innerHTML = cssLoader(content, src, curUrl);
                     if (src) placeholderElement.setAttribute("data-wujie-css-href", src);
                     placeholderElement.removeAttribute("data-wujie-css-pending");
                     styleSheetElements.push(placeholderElement);

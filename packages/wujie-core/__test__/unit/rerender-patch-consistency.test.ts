@@ -12,6 +12,7 @@
 export {};
 
 const { renderTemplateToShadowRoot, renderTemplateToIframe } = require("../../src/shadow");
+const { patchRelativeUrlEffect } = require("../../src/iframe");
 const { addSandboxCacheWithWujie, deleteWujieById } = require("../../src/common");
 
 const CHILD_URL = "http://child.example.com/index.html";
@@ -60,6 +61,10 @@ function createRenderEnv() {
     shadowRoot,
   };
   iframeWindow.__WUJIE = sandbox;
+  // 与运行时对齐：initIframeDom 在沙箱创建时安装相对地址补全（setAttribute、属性 setter、innerHTML 劫持），
+  // 早于任何渲染。上游 #1162 起，模板里资源的相对地址由这里的 innerHTML 劫持补全，
+  // 不再由 renderTemplateToHtml 自己处理，夹具必须装上它才能复刻运行时行为
+  patchRelativeUrlEffect(iframeWindow);
   // 被劫持的 appendChild 按 id 查 sandbox，必须注册
   addSandboxCacheWithWujie(id, sandbox);
   registeredIds.push(id);
@@ -91,6 +96,8 @@ describe("重复渲染后最终元素获得元素补丁", () => {
     const container = shadowRoot.querySelector("#first");
     const img = shadowRoot.querySelector("#img1");
     expectElementPatched(hooked, iframeWindow, container, img);
+    // 渲染时 innerHTML 劫持已把模板里的相对地址补全：这是「再次渲染保留相对地址绝对化」用例的夹具前提
+    expect(img.getAttribute("src")).toBe("http://child.example.com/a.png");
   });
 
   it("shadow-root 模式再次渲染：最终元素被 patchElementHook 收到并带实例补丁", async () => {

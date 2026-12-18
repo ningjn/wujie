@@ -25,7 +25,7 @@ import Wujie from "./sandbox";
 import { plugin, loadErrorHandler } from "./index";
 
 export type ScriptResultList = (ScriptBaseObject & { contentPromise: Promise<string> })[];
-export type StyleResultList = { src: string; contentPromise: Promise<string>; ignore?: boolean }[];
+export type StyleResultList = { src: string; contentPromise: Promise<string>; ignore?: boolean; media?: string }[];
 
 interface htmlParseResult {
   template: string;
@@ -92,10 +92,11 @@ export async function processCssLoader(
   const curUrl = getCurUrl(sandbox.proxyLocation);
   /** css-loader */
   const composeCssLoader = compose(sandbox.plugins.map((plugin) => plugin.cssLoader));
-  const processedCssList: StyleResultList = getExternalStyleSheets().map(({ src, ignore, contentPromise }) => ({
-    src,
-    ignore,
-    contentPromise: contentPromise.then((content) => composeCssLoader(content, src, curUrl)),
+  // 展开整条 StyleResult 而不是逐字段挑选：media 之类后面新增的字段一旦在这里被丢掉，
+  // 下游 getEmbedHTML 就再也拿不到它，样式会变成无条件的（#1159 修过一遍的同类问题）。
+  const processedCssList: StyleResultList = getExternalStyleSheets().map((style) => ({
+    ...style,
+    contentPromise: style.contentPromise.then((content) => composeCssLoader(content, style.src, curUrl)),
   }));
   const embedHTML = await getEmbedHTML(template, processedCssList);
   return sandbox.replace ? sandbox.replace(embedHTML) : embedHTML;
@@ -105,12 +106,15 @@ export async function processCssLoader(
  * convert external css link to inline style for performance optimization
  * @return embedHTML
  */
-async function getEmbedHTML(template, styleResultList: StyleResultList): Promise<string> {
+export async function getEmbedHTML(template, styleResultList: StyleResultList): Promise<string> {
   let embedHTML = template;
 
   return Promise.all(
     styleResultList.map((styleResult, index) =>
       styleResult.contentPromise.then((content) => {
+        // 原 <link> / <style> 的 media 条件：内联成 <style> 或回退成 <link> 时都要带上，
+        // 否则打印样式、响应式样式会变成无条件生效
+        const mediaAttr = styleResult.media ? ` media="${escapeHtmlAttr(styleResult.media)}"` : "";
         if (styleResult.src) {
           // 标记用绝对地址并做属性转义：动态插入侧的 styleHref 是绝对路径，
           // href 含引号等字符时未转义会截断属性（对齐上游 #1109 的处理）
@@ -121,16 +125,17 @@ async function getEmbedHTML(template, styleResultList: StyleResultList): Promise
              * 内容为空说明 CSS 没有加载成功（fetchAssets 对 cssFlag 的失败路径 resolve 成 ""）。
              * 此时不能输出带去重标记的 style：它会被去重查询命中，
              * 使该地址既无法内联也无法重试。改为输出一个指向该地址的 <link>
-             * （按 href 重建，只保留 href）交给浏览器自行加载/重试。
+             * （按 href 重建，带上 href 与 media）交给浏览器自行加载/重试。
+             * 上游只在成功内联的 <style> 上写 media，这里的回退 <link> 是本地增强。
              */
             styleResult.ignore || !content
-              ? `<link href="${hrefAttr}" rel="stylesheet" type="text/css">`
-              : `<style data-wujie-css-href="${hrefAttr}">/* ${styleResult.src} */${content}</style>`
+              ? `<link href="${hrefAttr}" rel="stylesheet" type="text/css"${mediaAttr}>`
+              : `<style data-wujie-css-href="${hrefAttr}"${mediaAttr}>/* ${styleResult.src} */${content}</style>`
           );
         } else if (content) {
           embedHTML = embedHTML.replace(
             getInlineStyleReplaceSymbol(index),
-            `<style>/* inline-style-${index} */${content}</style>`
+            `<style${mediaAttr}>/* inline-style-${index} */${content}</style>`
           );
         }
       })
@@ -189,18 +194,19 @@ export function getExternalStyleSheets(
   fetch: (input: RequestInfo, init?: RequestInit) => Promise<Response> = defaultFetch,
   loadError: loadErrorHandler
 ): StyleResultList {
-  return styles.map(({ src, content, ignore }) => {
+  return styles.map(({ src, content, ignore, media }) => {
     // 内联
     if (content) {
-      return { src: "", contentPromise: Promise.resolve(content) };
+      return { src: "", media, contentPromise: Promise.resolve(content) };
     } else if (isInlineCode(src)) {
       // if it is inline style
-      return { src: "", contentPromise: Promise.resolve(getInlineCode(src)) };
+      return { src: "", media, contentPromise: Promise.resolve(getInlineCode(src)) };
     } else {
       // external styles
       return {
         src,
         ignore,
+        media,
         contentPromise: ignore ? Promise.resolve("") : fetchAssets(src, styleCache, fetch, true, loadError),
       };
     }
@@ -218,15 +224,19 @@ export function getExternalScripts(
   return scripts.map((script) => {
     const { src, async, defer, module, ignore } = script;
     let contentPromise = null;
-    // async
-    if ((async || defer) && src && !module) {
+    // ignore 优先级最高：wujie 不拉取，交给子应用自己请求
+    // 否则 async/defer 脚本会先命中下面的分支被拉取并执行，ignore 就失效了
+    if (ignore) {
+      contentPromise = Promise.resolve("");
+      // async
+    } else if ((async || defer) && src && !module) {
       contentPromise = new Promise((resolve, reject) =>
         fiber
           ? requestIdleCallback(() => fetchAssets(src, scriptCache, fetch, false, loadError).then(resolve, reject))
           : fetchAssets(src, scriptCache, fetch, false, loadError).then(resolve, reject)
       );
-      // module || ignore
-    } else if ((module && src) || ignore) {
+      // module
+    } else if (module && src) {
       contentPromise = Promise.resolve("");
       // inline
     } else if (!src) {

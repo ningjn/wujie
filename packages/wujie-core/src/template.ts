@@ -16,6 +16,14 @@ const LINK_AS_FONT = /.*\sas=('|")?font\1.*/;
 const STYLE_TAG_REGEX = /<style[^>]*>[\s\S]*?<\/style>/gi;
 const STYLE_TYPE_REGEX = /\s+rel=('|")?stylesheet\1.*/;
 const STYLE_HREF_REGEX = /.*\shref=('|")?([^>'"\s]+)/;
+// media 可能带空格与括号（(min-width: 600px)），优先取引号内的完整值
+const MEDIA_ATTR_REGEX = /\smedia=("([^"]*)"|'([^']*)'|([^\s>]+))/i;
+
+/** 取标签上的 media；link 与 style 共用同一套取值规则 */
+const getMediaAttr = (tag: string): string | undefined => {
+  const mediaMatch = tag.match(MEDIA_ATTR_REGEX);
+  return mediaMatch ? mediaMatch[2] ?? mediaMatch[3] ?? mediaMatch[4] : undefined;
+};
 const HTML_COMMENT_REGEX = /<!--([\s\S]*?)-->/g;
 const LINK_IGNORE_REGEX = /<link(\s+|\s+.+\s+)ignore(\s*|\s+.*|=.*)>/is;
 const STYLE_IGNORE_REGEX = /<style(\s+|\s+.+\s+)ignore(\s*|\s+.*|=.*)>/is;
@@ -59,6 +67,8 @@ export interface StyleObject {
   content?: string;
   /** 忽略，子应用自行请求 */
   ignore?: boolean;
+  /** link 上的 media，转成内联 style 时必须保留 */
+  media?: string;
 }
 
 export interface TemplateResult {
@@ -73,7 +83,14 @@ function hasProtocol(url) {
 }
 
 function getEntirePath(path, baseURI) {
-  return new URL(path, baseURI).toString();
+  try {
+    return new URL(path, baseURI).toString();
+  } catch {
+    // baseURI 不是合法的绝对地址时（defaultGetPublicPath 的 catch 分支就会返回 ""），
+    // 保留原始地址，让子应用按自己的 location 去解析，
+    // 而不是让整份模板解析直接抛 TypeError 导致子应用加载失败
+    return path;
+  }
 }
 
 function isValidJavaScriptType(type) {
@@ -173,7 +190,7 @@ export default function processTpl(tpl: String, baseURI: String, postProcessTemp
             return genIgnoreAssetReplaceSymbol(newHref);
           }
 
-          styles.push({ src: newHref });
+          styles.push({ src: newHref, media: getMediaAttr(match) });
           return genLinkReplaceSymbol(newHref);
         }
       }
@@ -192,7 +209,8 @@ export default function processTpl(tpl: String, baseURI: String, postProcessTemp
         return genIgnoreAssetReplaceSymbol("style file");
       } else {
         const code = getInlineCode(match);
-        styles.push({ src: "", content: code });
+        // 内联 <style media="print"> 的 media 同样要保留，否则会被当成无条件样式插入 shadow DOM
+        styles.push({ src: "", content: code, media: getMediaAttr(match) });
         return getInlineStyleReplaceSymbol(styles.length - 1);
       }
     })

@@ -2,14 +2,17 @@
  * CSS 去重查找域回归测试（OpenSpec change: fix-css-dedupe-render-scope）
  *
  * 背景：上游 PR #1109 的「按 href 去重外链 CSS」依赖 findStyleByCssHref 在入口内联样式所在的树内查找。
- * 上游实现查的是 sandbox iframe 的 contentDocument，而入口 HTML 内联出来的
+ * 实现查的是 sandbox iframe 的 contentDocument，而入口 HTML 内联出来的
  * <style data-wujie-css-href> 落在渲染根上：
  *   - 非降级（shadow-root 模式）：shadowRoot.head
  *   - 降级模式：渲染 iframe 的 document
- * 本地实现改为直接取 sandbox 持有的渲染根，不依赖 getRootNode() 推断，也不依赖
- * patchDocumentEffect 的原型补丁。真实运行时该补丁会把 iframe 文档上的查询路由到 shadowRoot，
- * 上游写法同样能命中；本夹具没有安装它，所以「只查 iframe 文档」在这里会落空——
- * 用例证明的是查找域不依赖这层补丁，而不是上游写法在运行时失效。
+ * 两者能对上，靠的是运行时的文档查询路由：patchDocumentEffect 在 iframe 的 Document.prototype 上
+ * 安装 getter，返回 proxyDocument 上的查询方法，iframe 文档上的查询因此落在渲染根。
+ *
+ * 本分支曾把查找域改成直接取 sandbox 持有的渲染根，2026-12-17 的真实浏览器并排实测证明那是
+ * 运行时等价的冗余写法，已收敛回上游写法。本夹具安装与运行时相同的真实补丁
+ * （proxyGenerator + patchDocumentEffect），所以「只查 iframe 文档」在这里同样能命中；
+ * 文件头的元断言守住了这个夹具前提，补丁没装上时用例会先在那里失败，而不是悄悄退回假阳性。
  *
  * 本文件覆盖的是**真实劫持链路**（patchRenderEffect + 动态插入 <link>），
  * 而不只是 findStyleByCssHref 这个纯函数——纯函数测试无法发现查找域写错。
@@ -18,10 +21,13 @@
 export {};
 
 const { patchRenderEffect, findStylesByCssHref } = require("../../src/effect");
-const { patchGetRootNode } = require("../../src/iframe");
+const { patchGetRootNode, patchDocumentEffect } = require("../../src/iframe");
+const { proxyGenerator, localGenerator } = require("../../src/proxy");
+const { EventCleanupTracker } = require("../../src/tracker");
 const { addSandboxCacheWithWujie, deleteWujieById } = require("../../src/common");
 const { processCssLoader, clearAssetsCache } = require("../../src/entry");
 const { genLinkReplaceSymbol } = require("../../src/template");
+const { appRouteParse } = require("../../src/utils");
 
 const CHILD_URL = "http://child.example.com/index.html";
 
@@ -62,6 +68,31 @@ function createSandbox(id: string, iframe: HTMLIFrameElement, fetchImpl?: () => 
 }
 
 /**
+ * 按运行时的方式给 sandbox iframe 装上文档查询路由（Wujie 构造函数 + initIframeDom）：
+ * 1. 按模式用真实的生成器造出 proxyDocument——非降级用 proxyGenerator（查询落在 shadowRoot），
+ *    降级用 localGenerator（查询落在渲染 iframe 的文档）
+ * 2. 装补丁之前先把原生方法存到 __WUJIE_RAW_*__，文档代理内部靠它们调用原生实现
+ * 3. 安装真实的 patchDocumentEffect：iframe 文档上的查询从此被路由到渲染根
+ *
+ * 调用前须已设置 iframeWindow.__WUJIE（运行时语义：它与 sandbox 缓存里的对象是同一个）。
+ * 去重查找只查 sandbox iframe 文档，能否命中渲染根里的样式全靠这条路由。
+ */
+function installRuntimeDocumentRouting(iframeWindow: any, sandbox: any, iframe: HTMLIFrameElement): void {
+  const { urlElement, appHostPath } = appRouteParse(CHILD_URL);
+  const mainHostPath = window.location.protocol + "//" + window.location.host;
+  const generator = sandbox.degrade ? localGenerator : proxyGenerator;
+  const { proxyDocument } = generator(iframe, urlElement, mainHostPath, appHostPath);
+  sandbox.proxyDocument = proxyDocument;
+  sandbox.eventCleanupTracker = new EventCleanupTracker();
+  iframeWindow.__WUJIE_RAW_DOCUMENT_QUERY_SELECTOR__ = iframeWindow.Document.prototype.querySelector;
+  iframeWindow.__WUJIE_RAW_DOCUMENT_QUERY_SELECTOR_ALL__ = iframeWindow.Document.prototype.querySelectorAll;
+  iframeWindow.__WUJIE_RAW_DOCUMENT_CREATE_ELEMENT__ = iframeWindow.Document.prototype.createElement;
+  iframeWindow.__WUJIE_RAW_DOCUMENT_CREATE_TEXT_NODE__ = iframeWindow.Document.prototype.createTextNode;
+  iframeWindow.__WUJIE_RAW_DOCUMENT_HEAD__ = iframeWindow.document.head;
+  patchDocumentEffect(iframeWindow);
+}
+
+/**
  * 构造 shadow-root 模式的渲染根，并按需在 head 内放入入口 HTML 内联出来的 style。
  *
  * 按运行时真实契约构造（shadow.ts renderTemplateToHtml + iframe.ts patchNodeEffect）：
@@ -82,6 +113,8 @@ function createShadowRender(href: string, id: string, fetchImpl?: () => Promise<
   document.body.appendChild(iframe);
   const iframeWindow = iframe.contentWindow;
   const iframeDocument = iframeWindow.document;
+  // 装补丁之前取到的 iframe 文档自己的根元素，供元断言判断节点是否在这棵树里
+  const nativeDocumentElement = iframeDocument.documentElement;
 
   const html = iframeDocument.createElement("html");
   html.innerHTML = "<head></head><body></body>";
@@ -101,11 +134,21 @@ function createShadowRender(href: string, id: string, fetchImpl?: () => Promise<
   const sandbox = createSandbox(id, iframe, fetchImpl);
   sandbox.shadowRoot = shadowRoot;
   (iframeWindow as any).__WUJIE = sandbox;
+  installRuntimeDocumentRouting(iframeWindow, sandbox, iframe);
   patchGetRootNode(iframeWindow);
   addSandboxCacheWithWujie(id, sandbox);
   usedIds.push(id);
   patchRenderEffect(shadowRoot, id, false);
-  return { shadowRoot, sandbox, host, iframe, renderHead: head, iframeDocument };
+  return {
+    shadowRoot,
+    sandbox,
+    host,
+    iframe,
+    iframeWindow,
+    iframeDocument,
+    nativeDocumentElement,
+    renderHead: head,
+  };
 }
 
 describe("CSS 按 href 去重 / 查找域必须是渲染根", () => {
@@ -115,6 +158,31 @@ describe("CSS 按 href 去重 / 查找域必须是渲染根", () => {
     const href = "http://child.example.com/assets/meta.css";
     const { renderHead, iframeDocument } = createShadowRender(href, "css-dedupe-meta", undefined, false);
     expect(renderHead.getRootNode()).toBe(iframeDocument);
+  });
+
+  it("测试环境元断言：sandbox iframe 文档上的查询被路由到渲染根（与运行时同一机制）", () => {
+    // 防环境失真的哨兵：去重查找只查 sandbox iframe 文档，能否命中渲染根里的样式全靠这条路由。
+    // 补丁没装上时本用例先失败，其余「去重」用例随之失败，而不是空过
+    const href = "http://child.example.com/assets/meta-route.css";
+    const { shadowRoot, iframeWindow, iframeDocument, nativeDocumentElement, renderHead } = createShadowRender(
+      href,
+      "css-dedupe-meta-route"
+    );
+    const entryStyle = renderHead.querySelector("style");
+
+    // 入口样式挂在渲染根（主文档的 shadow tree）里，并不在 sandbox iframe 文档自己的树里。
+    // （不能用 getRootNode 判断：它已被 patchGetRootNode 改写，见上一条元断言）
+    expect(shadowRoot.contains(entryStyle)).toBe(true);
+    expect(nativeDocumentElement.contains(entryStyle)).toBe(false);
+    // 经 iframe 文档的查询能找到它
+    expect(iframeDocument.querySelectorAll("style")).toHaveLength(1);
+    expect(iframeDocument.querySelector(`style[data-wujie-css-href="${href}"]`)).toBe(entryStyle);
+    // 路由由 patchDocumentEffect 安装在原型上的访问器提供，不是原生方法
+    const querySelectorAllDescriptor = Object.getOwnPropertyDescriptor(
+      (iframeWindow as any).Document.prototype,
+      "querySelectorAll"
+    );
+    expect(typeof querySelectorAllDescriptor?.get).toBe("function");
   });
 
   it("shadow-root 模式：入口 HTML 已内联同 href 样式时不再重复生成 style", async () => {
@@ -162,6 +230,11 @@ describe("CSS 按 href 去重 / 查找域必须是渲染根", () => {
     sandbox.degrade = true;
     // 降级模式：sandbox.document 即渲染 iframe 的文档（sandbox.ts initRenderIframeAndContainer）
     sandbox.document = renderDocument;
+    // 运行时语义：__WUJIE 与 sandbox 缓存里的对象是同一个
+    const sandboxWindow = sandboxIframe.contentWindow as any;
+    sandboxWindow.__WUJIE = sandbox;
+    // 降级模式的查询路由落在渲染 iframe 的文档上（localGenerator），与运行时一致
+    installRuntimeDocumentRouting(sandboxWindow, sandbox, sandboxIframe);
     addSandboxCacheWithWujie(id, sandbox);
     usedIds.push(id);
     patchRenderEffect(renderDocument as any, id, true);
@@ -372,5 +445,26 @@ describe("入口 HTML 内联失败时不得留下已加载标记", () => {
     ]);
 
     expect(html.indexOf(`data-wujie-css-href="${src}"`)).not.toBe(-1);
+  });
+});
+
+describe("动态插入的 link 属性透传", () => {
+  it("link 上的 media 被复制到占位 style", async () => {
+    // 占位 <style> 由 parseTagAttributes(link.outerHTML) + setAttrsToElement 生成，
+    // 原 link 的属性（含 media）整体带过去，打印样式、响应式样式不会变成无条件生效。
+    // 这条路径与入口 HTML 的 media 透传（#1159 / PR #1168）相互独立，单独锁住
+    const href = "http://child.example.com/assets/print.css";
+    const { shadowRoot } = createShadowRender(href, "css-dedupe-link-media", undefined, false);
+
+    const link = document.createElement("link");
+    link.setAttribute("rel", "stylesheet");
+    link.setAttribute("href", href);
+    link.setAttribute("media", "print");
+    shadowRoot.head.appendChild(link);
+    await flush();
+
+    const placeholder = shadowRoot.querySelector(`style[data-wujie-css-href="${href}"]`);
+    expect(placeholder).not.toBeNull();
+    expect(placeholder.getAttribute("media")).toBe("print");
   });
 });
