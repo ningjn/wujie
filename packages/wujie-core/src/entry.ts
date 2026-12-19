@@ -128,14 +128,16 @@ export async function getEmbedHTML(template, styleResultList: StyleResultList): 
              * （按 href 重建，带上 href 与 media）交给浏览器自行加载/重试。
              * 上游只在成功内联的 <style> 上写 media，这里的回退 <link> 是本地增强。
              */
-            styleResult.ignore || !content
-              ? `<link href="${hrefAttr}" rel="stylesheet" type="text/css"${mediaAttr}>`
-              : `<style data-wujie-css-href="${hrefAttr}"${mediaAttr}>/* ${styleResult.src} */${content}</style>`
+            // 用函数形式替换：样式内容里的 $&、$' 等序列按字面写入，不被当作替换指令
+            () =>
+              styleResult.ignore || !content
+                ? `<link href="${hrefAttr}" rel="stylesheet" type="text/css"${mediaAttr}>`
+                : `<style data-wujie-css-href="${hrefAttr}"${mediaAttr}>/* ${styleResult.src} */${content}</style>`
           );
         } else if (content) {
           embedHTML = embedHTML.replace(
             getInlineStyleReplaceSymbol(index),
-            `<style${mediaAttr}>/* inline-style-${index} */${content}</style>`
+            () => `<style${mediaAttr}>/* inline-style-${index} */${content}</style>`
           );
         }
       })
@@ -155,28 +157,26 @@ const fetchAssets = (
   fetch: (input: RequestInfo, init?: RequestInit) => Promise<Response>,
   cssFlag?: boolean,
   loadError?: loadErrorHandler
-) =>
-  cache[src] ||
-  (cache[src] = fetch(src)
+) => {
+  if (cache[src]) return cache[src];
+
+  const request = fetch(src)
     .then((response) => {
       // usually browser treats 4xx and 5xx response of script loading as an error and will fire a script error event
       // https://stackoverflow.com/questions/5625420/what-http-headers-responses-trigger-the-onerror-handler-on-a-script-tag/5625603
       if (response.status >= 400) {
-        cache[src] = null;
+        if (cache[src] === request) cache[src] = null;
         if (cssFlag) {
           error(WUJIE_TIPS_CSS_ERROR_REQUESTED, { src, response });
           loadError?.(src, new Error(WUJIE_TIPS_CSS_ERROR_REQUESTED));
           return "";
-        } else {
-          error(WUJIE_TIPS_SCRIPT_ERROR_REQUESTED, { src, response });
-          loadError?.(src, new Error(WUJIE_TIPS_SCRIPT_ERROR_REQUESTED));
-          throw new Error(WUJIE_TIPS_SCRIPT_ERROR_REQUESTED);
         }
+        throw new Error(WUJIE_TIPS_SCRIPT_ERROR_REQUESTED);
       }
       return response.text();
     })
     .catch((e) => {
-      cache[src] = null;
+      if (cache[src] === request) cache[src] = null;
       if (cssFlag) {
         error(WUJIE_TIPS_CSS_ERROR_REQUESTED, src);
         loadError?.(src, e);
@@ -186,7 +186,10 @@ const fetchAssets = (
         loadError?.(src, e);
         return "";
       }
-    }));
+    });
+  cache[src] = request;
+  return request;
+};
 
 // for prefetch
 export function getExternalStyleSheets(
@@ -266,6 +269,10 @@ export default function importHTML(params: {
   const jsIgnores = getEffectLoaders("jsIgnores", plugins);
   const cssIgnores = getEffectLoaders("cssIgnores", plugins);
   const getPublicPath = defaultGetPublicPath;
+  let cachedRequest: Promise<htmlParseResult> | undefined;
+  const clearFailedEntry = () => {
+    if (cachedRequest && embedHTMLCache[url] === cachedRequest) delete embedHTMLCache[url];
+  };
 
   const getHtmlParseResult = (url, html, htmlLoader) =>
     (html
@@ -273,6 +280,7 @@ export default function importHTML(params: {
       : fetch(url)
           .then((response) => {
             if (response.status >= 400) {
+              clearFailedEntry();
               error(WUJIE_TIPS_HTML_ERROR_REQUESTED, { url, response });
               loadError?.(url, new Error(WUJIE_TIPS_HTML_ERROR_REQUESTED));
               return "";
@@ -280,7 +288,7 @@ export default function importHTML(params: {
             return response.text();
           })
           .catch((e) => {
-            embedHTMLCache[url] = null;
+            clearFailedEntry();
             loadError?.(url, e);
             return Promise.reject(e);
           })
@@ -310,12 +318,13 @@ export default function importHTML(params: {
       };
     });
 
-  if (opts?.plugins.some((plugin) => plugin.htmlLoader)) {
+  if (plugins?.some((plugin) => plugin.htmlLoader)) {
     return getHtmlParseResult(url, html, htmlLoader);
-    // 没有html-loader可以做缓存
-  } else {
-    return embedHTMLCache[url] || (embedHTMLCache[url] = getHtmlParseResult(url, html, htmlLoader));
   }
+  if (embedHTMLCache[url]) return embedHTMLCache[url];
+  cachedRequest = getHtmlParseResult(url, html, htmlLoader);
+  embedHTMLCache[url] = cachedRequest;
+  return cachedRequest;
 }
 /**
  * 内联事件处理器辅助函数

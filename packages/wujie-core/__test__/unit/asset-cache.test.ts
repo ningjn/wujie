@@ -8,7 +8,7 @@
 
 export {};
 
-const { styleCache, scriptCache, embedHTMLCache } = require("../../src/entry");
+const { default: importHTML, styleCache, scriptCache, embedHTMLCache, getExternalStyleSheets, getExternalScripts } = require("../../src/entry");
 const wujie = require("../../src/index");
 
 describe("clearAssetsCache 资源缓存清理 API", () => {
@@ -16,6 +16,43 @@ describe("clearAssetsCache 资源缓存清理 API", () => {
     Object.keys(styleCache).forEach((k) => delete styleCache[k]);
     Object.keys(scriptCache).forEach((k) => delete scriptCache[k]);
     Object.keys(embedHTMLCache).forEach((k) => delete embedHTMLCache[k]);
+  });
+
+  test("retries an entry URL after a failed HTTP response", async () => {
+    const url = "https://example.test/sub/index.html";
+    const fetch = jest
+      .fn()
+      .mockResolvedValueOnce({ status: 503 })
+      .mockResolvedValueOnce({ status: 200, text: async () => "<main>ready</main>" });
+    const loadError = jest.fn();
+    const opts = { fetch, plugins: [], loadError };
+
+    expect((await importHTML({ url, opts })).template).toBe("");
+    expect(loadError).toHaveBeenCalledTimes(1);
+    expect((await importHTML({ url, opts })).template).toContain("<main>ready</main>");
+    expect((await importHTML({ url, opts })).template).toContain("<main>ready</main>");
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  test("a failed entry does not clear a newer request for the same URL", async () => {
+    const url = "https://example.test/sub/index.html";
+    let finishFirstRequest: (response: { status: number }) => void;
+    const firstResponse = new Promise<{ status: number }>((resolve) => {
+      finishFirstRequest = resolve;
+    });
+    const fetch = jest
+      .fn()
+      .mockReturnValueOnce(firstResponse)
+      .mockResolvedValueOnce({ status: 200, text: async () => "<main>ready</main>" });
+    const opts = { fetch, plugins: [] };
+
+    const first = importHTML({ url, opts });
+    wujie.clearAssetsCache(url);
+    const second = importHTML({ url, opts });
+    finishFirstRequest({ status: 503 });
+    await first;
+    expect(await importHTML({ url, opts })).toBe(await second);
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   test("公共入口 wujie.clearAssetsCache 应被导出", () => {
@@ -63,4 +100,40 @@ describe("clearAssetsCache 资源缓存清理 API", () => {
     expect(styleCache["http://b.com/b.css"]).toBe("b");
     expect(styleCache["http://c.com/c.css"]).toBeUndefined();
   });
+});
+
+test.each(["stylesheet", "script"] as const)("a stale %s request cannot evict its cached replacement", async (kind) => {
+  const url = kind === "stylesheet" ? "https://child.example/app.css" : "https://child.example/app.js";
+  const fresh = kind === "stylesheet" ? "body { color: green; }" : "window.ready = true;";
+  let resolveOld: (response: Response) => void;
+  let rejectOld: (reason: Error) => void;
+  const old = new Promise<Response>((resolve, reject) => {
+    resolveOld = resolve;
+    rejectOld = reject;
+  });
+  const fetchAsset = jest
+    .fn()
+    .mockReturnValueOnce(old)
+    .mockResolvedValue({ status: 200, text: async () => fresh });
+  const loadError = jest.fn();
+  const load = () =>
+    kind === "stylesheet"
+      ? getExternalStyleSheets([{ src: url }], fetchAsset, loadError)[0].contentPromise
+      : getExternalScripts([{ src: url }], fetchAsset, loadError, false)[0].contentPromise;
+
+  const original = load();
+  wujie.clearAssetsCache("https://child.example");
+  const replacement = load();
+  expect(await replacement).toBe(fresh);
+
+  if (kind === "stylesheet") {
+    resolveOld({ status: 503 } as Response);
+  } else {
+    rejectOld(new Error("The original script request lost its connection"));
+  }
+  await original;
+
+  expect(await load()).toBe(fresh);
+  expect(fetchAsset).toHaveBeenCalledTimes(2);
+  expect(loadError).toHaveBeenCalledTimes(1);
 });

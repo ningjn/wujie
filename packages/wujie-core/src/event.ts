@@ -21,11 +21,11 @@ export class EventBus {
 
   constructor(id: string) {
     this.id = id;
-    this.$clear();
-    if (!appEventObjMap.get(this.id)) {
-      appEventObjMap.set(this.id, {});
-    }
-    this.eventObj = appEventObjMap.get(this.id);
+    // 每个实例独立建一张监听表并替换全局记录，不复用旧实例的表：同名应用重建时，旧实例迟到的
+    // $clear / $destroy 既碰不到这张新表，也不会把它从全局记录里删掉。新实例的表本来就是空的，
+    // 不需要再清一次旧表。
+    this.eventObj = {};
+    appEventObjMap.set(id, this.eventObj);
   }
 
   // 监听事件
@@ -46,7 +46,10 @@ export class EventBus {
 
   // 一次性监听事件
   public $once(event: string, fn: Function): void {
+    let called = false;
     const on = function (...args: Array<any>) {
+      if (called) return;
+      called = true;
       this.$off(event, on);
       fn(...args);
     }.bind(this);
@@ -91,21 +94,25 @@ export class EventBus {
     if (!event || (cbs.length === 0 && allCbs.length === 0)) {
       warn(`${event} ${WUJIE_TIPS_NO_SUBJECT}`);
     } else {
-      try {
-        for (let i = 0, l = cbs.length; i < l; i++) cbs[i](...args);
-        for (let i = 0, l = allCbs.length; i < l; i++) allCbs[i](event, ...args);
-      } catch (e) {
-        error(e);
-      }
+      const notify = (listeners: Function[], params: any[]) => {
+        for (let i = 0; i < listeners.length; i++) {
+          try {
+            listeners[i](...params);
+          } catch (e) {
+            error(e);
+          }
+        }
+      };
+      notify(cbs, args);
+      notify(allCbs, [event, ...args]);
     }
     return this;
   }
 
   // 清空当前所有的监听事件
   public $clear(): EventBus {
-    const eventObj = appEventObjMap.get(this.id) ?? {};
-    const events = Object.keys(eventObj);
-    events.forEach((event) => delete eventObj[event]);
+    const events = Object.keys(this.eventObj);
+    events.forEach((event) => delete this.eventObj[event]);
     return this;
   }
 
@@ -115,7 +122,10 @@ export class EventBus {
    */
   public $destroy(): void {
     this.$clear();
-    appEventObjMap.delete(this.id);
+    // 同名应用可能已重建，旧实例不能移除新实例的监听。
+    if (appEventObjMap.get(this.id) === this.eventObj) {
+      appEventObjMap.delete(this.id);
+    }
     this.eventObj = {};
   }
 }

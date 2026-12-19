@@ -28,11 +28,12 @@ const updateSearch = (search: string, updates: { [id: string]: string | null }):
       if (!Object.prototype.hasOwnProperty.call(updates, key)) return segment;
       if (written.has(key) || updates[key] === null) return "";
       written.add(key);
-      return `${key}=${window.encodeURIComponent(updates[key])}`;
+      return `${window.encodeURIComponent(key)}=${window.encodeURIComponent(updates[key])}`;
     })
     .filter(Boolean);
   Object.keys(updates).forEach((key) => {
-    if (!written.has(key) && updates[key] !== null) segments.push(`${key}=${window.encodeURIComponent(updates[key])}`);
+    if (!written.has(key) && updates[key] !== null)
+      segments.push(`${window.encodeURIComponent(key)}=${window.encodeURIComponent(updates[key])}`);
   });
   return segments.length ? `?${segments.join("&")}` : "";
 };
@@ -138,7 +139,7 @@ export function processAppForHrefJump(): void {
         const url = queryMap[sandbox.id];
         const iframeBody = rawDocumentQuerySelector.call(sandbox.iframe.contentDocument, "body");
         // 前进href
-        if (/http/.test(url)) {
+        if (/^https?:\/\//i.test(url)) {
           if (sandbox.degrade) {
             renderElementToContainer(sandbox.document.documentElement, iframeBody);
             renderIframeReplaceApp(url, getDegradeIframe(sandbox.id).parentElement, sandbox.degradeAttrs);

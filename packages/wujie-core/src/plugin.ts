@@ -48,7 +48,12 @@ export function getEffectLoaders(loaderType: effectLoadersType, plugins: Array<p
 
 // 判断 url 是否符合loader的规则
 export function isMatchUrl(url: string, effectLoaders: plugin[effectLoadersType]): boolean {
-  return effectLoaders.some((loader) => (typeof loader === "string" ? url === loader : loader.test(url)));
+  return effectLoaders.some((loader) => {
+    if (typeof loader === "string") return url === loader;
+    // Global and sticky regexes carry a lastIndex across independent URLs.
+    const pattern = loader.global || loader.sticky ? new RegExp(loader) : loader;
+    return pattern.test(url);
+  });
 }
 
 /**
@@ -69,27 +74,33 @@ function cssRelativePathResolve(code: string, src: string, base: string) {
    * 以上样式会匹配出#a并进行修改，svg填充的路径就出问题了。
    *
    *  */
-  const urlReg = /url\((['"]?)((?:[^()]+|\((?:[^()]+|\([^()]*\))*\))*)(\1)\)/g;
+  const urlReg = /(url\()([\t\n\f\r ]*)(['"]?)((?:[^()]|\((?:[^()]|\([^()]*\))*\))*?)\3([\t\n\f\r ]*)\)/gi;
+  /**
+   * 字符串形式的 @import 不受 url() 正则覆盖，需要单独处理：
+   *
+   *   @import "theme.css";
+   *
+   * 这类语句被内联进 shadow root 的 <style> 后，相对地址会按主应用的文档地址解析，
+   * 子应用的样式表因此拿不到（@import url(...) 形式已经在上面的正则里被改写）。
+   * 只匹配 @import 后紧跟引号的写法，避免和 url() 形式重复改写。
+   */
+  const importReg = /@import\s+(["'])([^"']+)\1/g;
 
-  return code.replace(urlReg, (_m, pre, url, post) => {
-    const base64Regx = /^data:/;
-    const isBase64 = base64Regx.test(url);
+  return code
+    .replace(urlReg, (original, open, leading, quote, url, trailing) => {
+      if (!url || /^data:/i.test(url) || url.startsWith("#")) {
+        return original;
+      }
 
-    /** 如果匹配到data:前缀，则认为是base64文件，直接不进行路径替换吧 */
-    if (isBase64) {
-      return _m;
-    }
+      return `${open}${leading}${quote}${getAbsolutePath(url, baseUrl)}${quote}${trailing})`;
+    })
+    .replace(importReg, (_m, quote, url) => {
+      if (/^data:/.test(url)) {
+        return _m;
+      }
 
-    /**
-     * # 开头是文档内引用（SVG 的 fill / filter / clip-path / mask 等），不是资源地址。
-     * 改写会把 url(#grad) 变成 url(xxx/app.css#grad)，指向另一个文件，引用直接失效。
-     */
-    if (url.startsWith("#")) {
-      return _m;
-    }
-
-    return `url(${pre}${getAbsolutePath(url, baseUrl)}${post})`;
-  });
+      return `@import ${quote}${getAbsolutePath(url, baseUrl)}${quote}`;
+    });
 }
 
 const defaultPlugin = {
